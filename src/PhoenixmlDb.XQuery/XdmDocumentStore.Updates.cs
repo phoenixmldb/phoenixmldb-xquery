@@ -106,9 +106,7 @@ public sealed partial class XdmDocumentStore : IUpdatableNodeStore, IAttributeUp
                 ForgetOrder();
                 if (value.Length > 0)
                 {
-                    // In the element's tree: with the ordinal of the constructed nodes it sorted
-                    // after every node of a parsed document.
-                    var text = new XdmText { Id = AllocateNodeId(), Document = element.Document, Value = value, TreeOrdinal = element.TreeOrdinal };
+                    var text = new XdmText { Id = AllocateNodeId(), Document = element.Document, Value = value };
                     text.Parent = node;
                     RegisterNode(text);
                     children.Add(text.Id);
