@@ -39,12 +39,11 @@ public sealed class InnermostFunction : XQueryFunction
             if (seen.Add(n.DocumentOrderKey))
                 nodeList.Add(n);
         }
-        // Build a set of NodeIds in the input for fast ancestor-membership lookup. This is a
-        // structural (within-tree) test, not a document-order comparison: a node's ancestors
-        // always live in the same tree/store, so NodeId is the correct key. Cross-store parent
-        // resolution (escaping nodes) is out of scope for #188.
-        var nodeIdSet = new HashSet<NodeId>(nodeList.Select(n => n.Id));
-
+        // The ancestor test compares nodes, by the key that identifies a node, not ids: the nodes
+        // can be of two stores, and two stores give the same ids. With ids, a node of one store
+        // whose parent had the id of a node of the other store was taken for that node's
+        // descendant, and that node was dropped. Each parent is read in the store of the node
+        // below it.
         var result = new List<XdmNode>();
         foreach (var node in nodeList)
         {
@@ -52,18 +51,17 @@ public sealed class InnermostFunction : XQueryFunction
             // Check if any other node in the set has this node as an ancestor
             foreach (var other in nodeList)
             {
-                if (other.Id == node.Id) continue;
-                var parentId = other.Parent;
-                while (parentId.HasValue && parentId.Value != NodeId.None)
+                if (ReferenceEquals(other, node)) continue;
+                for (var current = other; current.Parent is { } parentId && parentId != NodeId.None;)
                 {
-                    if (parentId.Value == node.Id)
+                    if ((qec?.LoadNode(current, parentId) ?? context.NodeStore?.GetNode(parentId)) is not XdmNode parent)
+                        break;
+                    if (parent.DocumentOrderKey == node.DocumentOrderKey)
                     {
                         hasDescendantInSet = true;
                         break;
                     }
-                    // Walk up the parent chain using LoadNode for proper provider resolution
-                    var parentNode = qec?.LoadNode(other, parentId.Value) ?? context.NodeStore?.GetNode(parentId.Value);
-                    parentId = (parentNode as XdmNode)?.Parent;
+                    current = parent;
                 }
                 if (hasDescendantInSet) break;
             }
