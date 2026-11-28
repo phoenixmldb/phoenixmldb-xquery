@@ -43,13 +43,18 @@ public sealed partial class XdmDocumentStore : IUpdatableNodeStore, IAttributeUp
         return node;
     }
 
-    void IUpdatableNodeStore.RemoveNode(NodeId id) => _nodes.Remove(id);
+    void IUpdatableNodeStore.RemoveNode(NodeId id)
+    {
+        _nodes.Remove(id);
+        ForgetOrder();
+    }
 
     void IUpdatableNodeStore.InsertChild(NodeId parent, NodeId child, int position)
     {
         if (OwnChildren(parent) is not { } list)
             return;
         list.Insert(Math.Clamp(position, 0, list.Count), child);
+        Placed(child, parent);
         ChildrenChanged(parent);
     }
 
@@ -58,6 +63,7 @@ public sealed partial class XdmDocumentStore : IUpdatableNodeStore, IAttributeUp
         if (OwnChildren(parent) is not { } list)
             return;
         list.Add(child);
+        Placed(child, parent);
         ChildrenChanged(parent);
     }
 
@@ -66,7 +72,17 @@ public sealed partial class XdmDocumentStore : IUpdatableNodeStore, IAttributeUp
         if (OwnChildren(parent) is not { } list)
             return;
         list.Remove(child);
+        ForgetOrder();
         ChildrenChanged(parent);
+    }
+
+    // A node an update put under a parent: it joins the parent's tree, whose order is then not the
+    // order of its ids (XdmDocumentStore.DocumentOrder.cs).
+    private void Placed(NodeId child, NodeId parent)
+    {
+        JoinTree(child, parent);
+        if (_nodes.GetValueOrDefault(parent) is { } parentNode)
+            TreeOrderChanged(parentNode);
     }
 
     IReadOnlyList<NodeId> IUpdatableNodeStore.GetChildren(NodeId parent) => _nodes.GetValueOrDefault(parent) switch
@@ -87,12 +103,16 @@ public sealed partial class XdmDocumentStore : IUpdatableNodeStore, IAttributeUp
                 foreach (var child in children)
                     _nodes.Remove(child);
                 children.Clear();
+                ForgetOrder();
                 if (value.Length > 0)
                 {
-                    var text = new XdmText { Id = AllocateNodeId(), Document = element.Document, Value = value };
+                    // In the element's tree: with the ordinal of the constructed nodes it sorted
+                    // after every node of a parsed document.
+                    var text = new XdmText { Id = AllocateNodeId(), Document = element.Document, Value = value, TreeOrdinal = element.TreeOrdinal };
                     text.Parent = node;
                     RegisterNode(text);
                     children.Add(text.Id);
+                    Placed(text.Id, node);
                 }
                 ChildrenChanged(node);
                 break;
@@ -138,6 +158,7 @@ public sealed partial class XdmDocumentStore : IUpdatableNodeStore, IAttributeUp
             var own = Own(attribute);
             own.Parent = element;
             list.Add(own.Id);
+            Placed(own.Id, element);
         }
     }
 
@@ -149,11 +170,13 @@ public sealed partial class XdmDocumentStore : IUpdatableNodeStore, IAttributeUp
             return false;
         list!.RemoveAt(at);
         _nodes.Remove(target);
+        ForgetOrder();
         foreach (var attribute in replacements)
         {
             var own = Own(attribute);
             own.Parent = element;
             list.Insert(at++, own.Id);
+            Placed(own.Id, element);
         }
         return true;
     }
@@ -240,6 +263,7 @@ public sealed partial class XdmDocumentStore : IUpdatableNodeStore, IAttributeUp
 
     void IUpdateBatch.UpdatesApplied()
     {
+        ForgetOrder();
         if (_staleStringValues.Count == 0)
             return;
         var stale = _staleStringValues
