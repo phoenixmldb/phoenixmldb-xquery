@@ -261,7 +261,6 @@ public sealed partial class XdmDocumentStore : IUpdatableNodeStore, IAttributeUp
 
     void IUpdateBatch.UpdatesApplied()
     {
-        ForgetOrder();
         if (_staleStringValues.Count == 0)
             return;
         var stale = _staleStringValues

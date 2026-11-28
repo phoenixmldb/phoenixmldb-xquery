@@ -146,6 +146,65 @@ public class DocumentOrderAfterUpdateTests
         await ShouldBeInOrder(engine, "j,1,k,2,3");
     }
 
+    // A tree an update changes twice, the second time above the first change: each is ordered
+    // within the whole tree.
+    [Fact]
+    public async Task An_insert_into_an_element_then_before_it_is_in_document_order()
+    {
+        var (_, engine) = Setup();
+
+        await RunAsync(engine, $"insert node <h>i</h> into {D}/r/h[1]");
+        await ShouldBeInOrder(engine, "1i,i,2,3");
+
+        await RunAsync(engine, $"insert node <h>j</h> before {D}/r/h[1]");
+        await ShouldBeInOrder(engine, "j,1i,i,2,3");
+    }
+
+    // A node a delete took out of a changed tree is in no tree. An order computed before the
+    // delete is not used after it: the node has the same place before and after a later update.
+    [Fact]
+    public async Task A_deleted_node_keeps_one_place_after_a_later_update()
+    {
+        var (_, engine) = Setup();
+        await RunAsync(engine, $"insert node <h>i</h> before {D}/r/h[1]");
+        await ShouldBeInOrder(engine, "i,1,2,3");
+        var held = new List<XdmNode>();
+        await foreach (var item in engine.ExecuteAsync(engine.Compile($"({D}/r/h[. = '2'], {D}/r/g)").ExecutionPlan!))
+            held.Add((XdmNode)item!);
+        var (deleted, following) = (held[0], held[1]);
+
+        await RunAsync(engine, $"delete node {D}/r/h[. = '2']");
+        var afterDelete = Math.Sign(XdmNode.CompareDocumentOrder(deleted, following));
+        await RunAsync(engine, $"insert node <h>k</h> after {D}/r/h[. = '1']");
+        var afterInsert = Math.Sign(XdmNode.CompareDocumentOrder(deleted, following));
+
+        afterDelete.Should().Be(afterInsert);
+        await ShouldBeInOrder(engine, "i,1,k,3");
+    }
+
+    // Constructed trees share one tree ordinal. An update of one of them does not change the order
+    // of the two trees: the trees are ordered by their roots, as their ids ordered them.
+    [Fact]
+    public async Task An_update_of_one_constructed_tree_keeps_its_place_before_another()
+    {
+        var (store, engine) = Setup();
+
+        var compiled = engine.Compile("let $t := <t><a/></t>, $u := <u><b/></u> return (insert node <x/> into $t, $t, $u)");
+        compiled.Success.Should().BeTrue();
+        var returned = new List<XdmNode>();
+        await foreach (var item in engine.ExecuteAsync(compiled.ExecutionPlan!))
+            returned.Add((XdmNode)item!);
+        var t = (XdmElement)store.GetNode(returned[0].Id)!;
+        var u = (XdmElement)store.GetNode(returned[1].Id)!;
+        var inserted = store.GetNode(t.Children[^1])!;
+        var b = store.GetNode(u.Children[0])!;
+
+        t.Id.Value.Should().BeLessThan(u.Id.Value, "the trees were in this order before the update");
+        XdmNode.CompareDocumentOrder(t, u).Should().BeNegative();
+        XdmNode.CompareDocumentOrder(inserted, b).Should().BeNegative();
+        XdmNode.CompareDocumentOrder(b, inserted).Should().BePositive();
+    }
+
     [Fact]
     public async Task Inserted_attributes_are_after_their_element_and_before_its_children()
     {
