@@ -536,6 +536,46 @@ public class DocumentOrderModesTests
         XdmNode.CompareDocumentOrder(s, q).Should().BeNegative("s is in p, before q");
     }
 
+    // Every object that the store held for a placed node is marked, so that two objects of one node have
+    // one key: a host's old object after a host's RegisterNode (before any tree was changed, and while
+    // another tree is recorded), an old object of a rename, and nodes copied from another store.
+    [Fact]
+    public async Task Every_object_the_store_held_for_a_placed_node_keeps_the_place_of_its_node()
+    {
+        var one = _store.LoadFromString("<r><a x='1'><b/></a><c/></r>", "urn:held1");
+        var two = _store.LoadFromString("<s><d/><e/></s>", "urn:held2");
+        var other = new XdmDocumentStore().LoadFromString("<o k='1'><p/></o>", "urn:held3");
+        XdmElement Child(XdmDocument d, int i) => (XdmElement)_store.GetNode(((XdmElement)_store.GetNode(((XdmDocument)_store.GetNode(d.Id)!).Children[0])!).Children[i])!;
+        XdmElement Copy(XdmElement e) => new()
+        {
+            Id = e.Id, Document = e.Document, Parent = e.Parent, TreeOrdinal = e.TreeOrdinal, LocalName = e.LocalName,
+            Namespace = e.Namespace, Attributes = e.Attributes, Children = e.Children, NamespaceDeclarations = e.NamespaceDeclarations,
+            StringValueResolver = _ => "",
+        };
+        var held = new List<XdmNode>();
+
+        // A host's new object before any tree was changed.
+        var a = Child(one, 0);
+        held.Add(a);
+        _store.RegisterNode(Copy(a));
+        await RunAsync("insert node <n/> as first into $d/r", ("d", one));
+        // An old object of a rename, and a new object for a node of a tree that is not recorded while
+        // another tree is recorded.
+        var c = Child(one, 2);
+        held.Add(c);
+        await RunAsync("rename node $c as 'c2'", ("c", c));
+        var d = Child(two, 0);
+        held.Add(d);
+        _store.RegisterNode(Copy(d));
+        await RunAsync("insert node <m/> as first into $d/s, insert node $o/o into $d/s", ("d", two), ("o", other));
+
+        IReadOnlyList<XdmNode> roots = [_store.GetNode(one.Id)!, _store.GetNode(two.Id)!];
+        var nodes = Reference(roots).Keys.Select(id => _store.GetNode(id)!).Concat(held).ToList();
+        ShouldAgree(nodes, roots, "after the new objects and the updates");
+        foreach (var old in held)
+            XdmNode.CompareDocumentOrder(old, _store.GetNode(old.Id)!).Should().Be(0, $"the old and the new object of node {old.Id.Value}");
+    }
+
     // A copy modify expression whose query store is a host's wrapper around an XdmDocumentStore: the
     // copies are in the wrapped store, which orders the changed copy.
     [Fact]

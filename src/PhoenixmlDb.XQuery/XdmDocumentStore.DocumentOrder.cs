@@ -413,10 +413,16 @@ public sealed partial class XdmDocumentStore : IXdmDocumentOrder, IXdmStoreMarks
         Forget(detached);
     }
 
-    // A new object for an id that the store holds (a host's RegisterNode): its lists can differ. Its
-    // subtree is marked, and the parts of its ordinal are forgotten.
+    // A new object for an id that the store holds (a host's RegisterNode), now in the node table: its
+    // lists can differ. The old and the new object are marked also when no tree is recorded yet, so that a
+    // host's old object keeps the place of its node when its tree is recorded later. When trees are
+    // recorded, the new object's subtree is marked and the parts of its ordinal are forgotten.
     private void Reregister(XdmNode old, XdmNode replacement)
     {
+        old.AskStoreForOrder();
+        replacement.AskStoreForOrder();
+        if (_changedTrees is null)
+            return;
         _lastPlaced = default;
         if (PartOf(old) is { } before)
             before.Size = Math.Max(0, before.Size - Visit(old, static _ => true));
@@ -428,7 +434,6 @@ public sealed partial class XdmDocumentStore : IXdmDocumentOrder, IXdmStoreMarks
                 Forget(trees.Detached);
             }
         }
-        _nodes[replacement.Id] = replacement;
         var count = Mark(replacement);
         if (PartOf(replacement) is { } after)
             after.Size += count;
