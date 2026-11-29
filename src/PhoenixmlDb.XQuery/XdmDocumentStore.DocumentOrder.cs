@@ -95,6 +95,20 @@ public sealed partial class XdmDocumentStore : IXdmDocumentOrder, IXdmStoreMarks
         result = 0;
         if (_changedTrees is not { } changed || !changed.TryGetValue(a.TreeOrdinal, out var trees))
             return false;
+        // Once the index of the live trees is built: both keys from it, (root, place + 1) or (id, 0), when
+        // both nodes are in it or no subtree was taken out. This is the same order as the general way.
+        if (OrderModeForTests != 2 && Volatile.Read(ref trees.Live.Order) is { } live)
+        {
+            var (majorA, placeA) = node(a);
+            var (majorB, placeB) = node(b);
+            if ((placeA > 0 && placeB > 0) || trees.Detached.Roots.Count == 0)
+            {
+                result = majorA != majorB ? majorA.CompareTo(majorB) : placeA.CompareTo(placeB);
+                return true;
+            }
+
+            (ulong, long) node(XdmNode n) => n.AsksStoreForOrder && live.TryGetValue(n.Id, out var at) ? (at.Root.Value, at.Position + 1L) : (n.Id.Value, 0L);
+        }
         var x = Locate(a, trees);
         var y = Locate(b, trees);
         result = x.Major != y.Major ? x.Major.CompareTo(y.Major)
