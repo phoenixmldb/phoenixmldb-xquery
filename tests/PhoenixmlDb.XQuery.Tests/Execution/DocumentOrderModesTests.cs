@@ -252,7 +252,7 @@ public class DocumentOrderModesTests
             await RunAsync("delete node $r/n", ("r", _store.GetNode(root.Id)));
             (await RunAsync("$a << $b", ("a", first), ("b", second))).Single().Should().Be(true);
         }
-        SizesShouldBeExact("after 1000 inserts and deletes");
+        SizesShouldBeExact("after the inserts and deletes");
 
         // A subtree that joins, a replaced node, a replaced element value, a subtree taken out two times.
         await RunAsync("insert node <j><k a='1'/><l/></j> as first into $r", ("r", _store.GetNode(root.Id)));
