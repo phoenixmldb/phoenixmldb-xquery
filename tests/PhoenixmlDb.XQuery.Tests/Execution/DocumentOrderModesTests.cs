@@ -445,10 +445,95 @@ public class DocumentOrderModesTests
         XdmNode.CompareDocumentOrder(children[0], children[1]).Should().BeNegative();
         _store.OrderModeForTests = 0;
 
-        _store.RegisterNode(NodeReplacement.Element(root, children: root.Children.Reverse().ToList()));
+        // A new object that the host makes itself: it is not marked until the store marks it.
+        var replacement = new XdmElement
+        {
+            Id = root.Id, Document = root.Document, Parent = root.Parent, TreeOrdinal = root.TreeOrdinal,
+            LocalName = root.LocalName, Namespace = root.Namespace, Attributes = root.Attributes,
+            Children = root.Children.Reverse().ToList(), NamespaceDeclarations = root.NamespaceDeclarations,
+        };
+        _store.RegisterNode(replacement);
         var roots = new List<XdmNode> { _store.GetNode(document.Id)! };
-        ShouldAgree(children.Prepend(root).ToList(), roots, "after the new object");
+        ShouldAgree(children.Prepend(root).Append(_store.GetNode(root.Id)!).ToList(), roots, "after the new object");
         XdmNode.CompareDocumentOrder(children[0], children[1]).Should().BePositive("a is now after b");
+    }
+
+    // A list that holds a node two times: the first entry counts. A host's RemoveChild removes the first
+    // entry only; the node is then taken out (a root of its own), and its second entry is not walked.
+    [Fact]
+    public async Task A_list_that_holds_a_node_two_times_uses_the_first_entry()
+    {
+        var document = _store.LoadFromString("<r><a><x/></a><b/><c/></r>", "urn:twice");
+        await RunAsync("insert node <n/> as first into $d/r", ("d", document));
+        var root = (XdmElement)_store.GetNode(((XdmDocument)_store.GetNode(document.Id)!).Children[0])!;
+        var a = _store.GetNode(root.Children[1])!;
+        var b = _store.GetNode(root.Children[2])!;
+        var store = (IUpdatableNodeStore)_store;
+        store.InsertChild(root.Id, a.Id, 3);
+        IReadOnlyList<XdmNode> Roots(params XdmNode[] more) => [_store.GetNode(document.Id)!, .. more];
+        var held = Reference(Roots()).Keys.Select(id => _store.GetNode(id)!).ToList();
+        ShouldAgree(held, Roots(), "a listed two times");
+        XdmNode.CompareDocumentOrder(_store.GetNode(a.Id)!, b).Should().BeNegative("the first entry of a is before b");
+
+        // The removal takes a out: it is the root of its own subtree, and the second entry is not walked.
+        store.RemoveChild(root.Id, a.Id);
+        ShouldAgree(held.Select(n => _store.GetNode(n.Id) ?? n).ToList(), [_store.GetNode(a.Id)!, .. Roots()], "the first entry removed");
+    }
+
+    // A host's list moves a node out of a taken-out subtree, into the live tree of the same ordinal, after
+    // the index of the taken-out subtrees was built: that index is not used for the node again.
+    [Fact]
+    public async Task A_node_a_host_moves_out_of_a_taken_out_subtree_is_ordered_in_its_new_tree()
+    {
+        var document = _store.LoadFromString("<r><a><b><c/><d/></b></a><e/><f/></r>", "urn:moveout");
+        await RunAsync("insert node <n/> as first into $d/r", ("d", document));
+        var root = (XdmElement)_store.GetNode(((XdmDocument)_store.GetNode(document.Id)!).Children[0])!;
+        var a = _store.GetNode(root.Children[1])!;
+        var held = Reference([_store.GetNode(document.Id)!]).Keys.Select(id => _store.GetNode(id)!).ToList();
+        await RunAsync("delete node $a", ("a", a));
+        IReadOnlyList<XdmNode> Roots() => [_store.GetNode(document.Id)!, a];
+        _store.OrderModeForTests = 1;
+        ShouldAgree(held, Roots(), "taken out");
+        _store.OrderModeForTests = 1;
+        foreach (var x in held)
+            XdmNode.CompareDocumentOrder(x, held[0]);
+        _store.OrderModeForTests = 0;
+        _store.OrderStateForTests(document.TreeOrdinal)!.Value.DetachedBuilt.Should().BeTrue();
+
+        var c = _store.GetNode(((XdmElement)_store.GetNode(((XdmElement)a).Children[0])!).Children[0])!;
+        var e = _store.GetNode(((XdmElement)_store.GetNode(root.Id)!).Children[1])!;
+        c.Parent = e.Id;
+        ((IUpdatableNodeStore)_store).InsertChild(e.Id, c.Id, 0);
+        // The first comparison after the move, before a comparison builds the index of the live tree.
+        var f = _store.GetNode(((XdmElement)_store.GetNode(root.Id)!).Children[2])!;
+        var first = Math.Sign(XdmNode.CompareDocumentOrder(c, f));
+        _store.OrderModeForTests = 2;
+        first.Should().Be(Math.Sign(XdmNode.CompareDocumentOrder(c, f)), "the first comparison after the move");
+        _store.OrderModeForTests = 0;
+        ShouldAgree(held.Select(n => _store.GetNode(n.Id) ?? n).ToList(), Roots(), "c moved under e");
+        XdmNode.CompareDocumentOrder(c, f).Should().BeNegative("c is in e, before f");
+    }
+
+    // A host registers a new object for a node of one recorded tree, whose list holds the root of a tree
+    // that was recorded before it: that root is not a top now, and both ways order its nodes in the tree.
+    [Fact]
+    public async Task A_new_object_that_lists_a_recorded_root_orders_that_tree_inside_it()
+    {
+        var trees = await RunAsync("(<t2><s/><u/></t2>, <t1><p/><q/></t1>)");
+        var t2 = (XdmElement)trees[0]!;
+        var t1 = (XdmElement)trees[1]!;
+        await RunAsync("insert node <b/> as first into $t", ("t", t2));
+        await RunAsync("insert node <a/> as first into $t", ("t", t1));
+        var p = (XdmElement)_store.GetNode(((XdmElement)_store.GetNode(t1.Id)!).Children[1])!;
+        var held = Reference([_store.GetNode(t1.Id)!, _store.GetNode(t2.Id)!]).Keys.Select(id => _store.GetNode(id)!).ToList();
+        _store.GetNode(t2.Id)!.Parent = p.Id;
+        _store.RegisterNode(NodeReplacement.Element(p, children: [.. p.Children, t2.Id]));
+        IReadOnlyList<XdmNode> Roots() => [_store.GetNode(t1.Id)!];
+        Reference(Roots()).Should().ContainKey(t2.Id);
+        ShouldAgree(held.Select(n => _store.GetNode(n.Id) ?? n).ToList(), Roots(), "t2 listed by p");
+        var s = _store.GetNode(((XdmElement)_store.GetNode(t2.Id)!).Children[1])!;
+        var q = _store.GetNode(((XdmElement)_store.GetNode(t1.Id)!).Children[2])!;
+        XdmNode.CompareDocumentOrder(s, q).Should().BeNegative("s is in p, before q");
     }
 
     // A copy modify expression whose query store is a host's wrapper around an XdmDocumentStore: the
