@@ -249,6 +249,25 @@ public class DocumentOrderMarksTests
         (await TextAsync("string-join(($a/b2 | $a/x/q | $a/b1 | $a/x) ! name(), ' ')", ("a", a))).Should().Be("b1 x q b2");
     }
 
+    // A node of a subtree that was taken out before, taken out in its turn: it is the root of its
+    // own subtree, which keeps its order. Detach finds that the node is in a recorded tree through
+    // the subtree's root, which is no longer in the node table.
+    [Fact]
+    public async Task A_node_taken_out_of_a_subtree_that_was_taken_out_keeps_its_order()
+    {
+        _store.LoadFromString("<r><a><x><c1/></x></a><z/></r>", "urn:test:d");
+        await RunAsync("insert node <c0/> as first into doc('urn:test:d')/r/a/x");
+        var a = await NodeAsync("doc('urn:test:d')/r/a");
+        await RunAsync("delete node doc('urn:test:d')/r/a");
+        var x = await NodeAsync("$a/x", ("a", a));
+
+        await RunAsync("delete node $a/x", ("a", a));
+
+        (await TextAsync("(string-join(($x/c1 | $x/c0) ! name(), ' '), $x/c0 << $x/c1)", ("x", x))).Should().Be("c0 c1 true");
+        ShouldBeOneTotalOrder((await RunAsync("$x/descendant-or-self::*", ("x", x))).Cast<XdmNode>().ToList())
+            .Select(Name).Should().Equal("x", "c0", "c1");
+    }
+
     // The children an element's new value replaced are taken out of the tree too.
     [Fact]
     public async Task A_child_that_a_replaced_element_value_took_out_keeps_its_order()
