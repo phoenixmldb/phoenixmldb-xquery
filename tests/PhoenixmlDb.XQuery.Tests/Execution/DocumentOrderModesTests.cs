@@ -228,6 +228,57 @@ public class DocumentOrderModesTests
         }
     }
 
+    // The size of a part is counted when nodes join and when they leave, so that it stays the number of
+    // placed nodes when no walk counts it again: small reads only, which do not build the index.
+    [Fact]
+    public async Task The_counted_size_stays_the_number_of_placed_nodes_after_many_updates_with_no_index()
+    {
+        var document = _store.LoadFromString("<r>" + string.Concat(Enumerable.Range(0, 50).Select(_ => "<e><f/></e>")) + "</r>", "urn:size");
+        var root = _store.GetNode(document.Children.Single())!;
+        var first = _store.GetNode(((XdmElement)root).Children[0])!;
+        var second = _store.GetNode(((XdmElement)root).Children[1])!;
+        var detachedRoots = new List<XdmNode>();
+        void SizesShouldBeExact(string where)
+        {
+            var state = _store.OrderStateForTests(first.TreeOrdinal)!.Value;
+            state.LiveBuilt.Should().BeFalse(where + ": no index");
+            state.Live.Should().Be(Reference([_store.GetNode(document.Id)!]).Count, where + ": the placed nodes of the document");
+            state.Detached.Should().Be(Reference(detachedRoots).Count, where + ": the placed nodes of the taken-out subtrees");
+        }
+        for (var round = 0; round < 1000; round++)
+        {
+            await RunAsync("insert node <n><m/><o/></n> into $r", ("r", _store.GetNode(root.Id)));
+            detachedRoots.Add(await NodeAsync("$r/n", ("r", _store.GetNode(root.Id))));
+            await RunAsync("delete node $r/n", ("r", _store.GetNode(root.Id)));
+            (await RunAsync("$a << $b", ("a", first), ("b", second))).Single().Should().Be(true);
+        }
+        SizesShouldBeExact("after 1000 inserts and deletes");
+
+        // A subtree that joins, a replaced node, a replaced element value, a subtree taken out two times.
+        await RunAsync("insert node <j><k a='1'/><l/></j> as first into $r", ("r", _store.GetNode(root.Id)));
+        SizesShouldBeExact("a subtree joined");
+        var replaced = _store.GetNode(((XdmElement)_store.GetNode(root.Id)!).Children[3])!;
+        detachedRoots.Add(replaced);
+        await RunAsync("replace node $e with <p><q/></p>", ("e", replaced));
+        SizesShouldBeExact("a node replaced");
+        var valued = _store.GetNode(((XdmElement)_store.GetNode(root.Id)!).Children[4])!;
+        await RunAsync("replace value of node $e with 'v'", ("e", valued));
+        SizesShouldBeExact("an element value replaced");
+        var outer = _store.GetNode(((XdmElement)_store.GetNode(root.Id)!).Children[0])!;
+        detachedRoots.Add(outer);
+        await RunAsync("delete node $j", ("j", outer));
+        SizesShouldBeExact("a subtree taken out");
+        var inner = _store.GetNode(((XdmElement)outer).Children[0])!;
+        await RunAsync("delete node $k", ("k", inner));
+        SizesShouldBeExact("a node of a taken-out subtree taken out");
+
+        // A node in the node table that its parent does not list: not placed, so not counted.
+        var unlisted = await NodeAsync("<u/>");
+        unlisted.Parent = root.Id;
+        ((IUpdatableNodeStore)_store).RemoveNode(unlisted.Id);
+        SizesShouldBeExact("a node that is not placed removed");
+    }
+
     // A removal forgets only the order of its own tree ordinal: the index of another changed document
     // is used again, and both orders are the order of the lists.
     [Fact]
@@ -255,6 +306,31 @@ public class DocumentOrderModesTests
         _store.OrderStateForTests(two.TreeOrdinal)!.Value.LiveBuilt.Should().BeTrue("the removal did not change this tree");
         roots = [_store.GetNode(one.Id)!, _store.GetNode(two.Id)!];
         ShouldAgree(Reference(roots).Keys.Select(id => _store.GetNode(id)!).Concat(nodes).Distinct().ToList(), roots, "after the removal");
+    }
+
+    // A taken-out element is the root of its subtree only when it has children; its attributes are then
+    // after it and before its children. With no children, it and its attributes are compared by id.
+    [Fact]
+    public async Task A_taken_out_element_with_children_keeps_its_attributes_between_it_and_its_children()
+    {
+        var document = _store.LoadFromString("<r><a x='1' y='2'><b/><c/></a><d z='3'/></r>", "urn:attributes");
+        await RunAsync("insert node <n/> as first into $d/r", ("d", document));
+        var root = (XdmElement)_store.GetNode(_store.GetNode(document.Id) is XdmDocument d ? d.Children.Single() : default)!;
+        var withChildren = (XdmElement)_store.GetNode(root.Children[1])!;
+        var withoutChildren = (XdmElement)_store.GetNode(root.Children[2])!;
+        var held = new List<XdmNode> { withChildren, withoutChildren };
+        held.AddRange(withChildren.Attributes.Concat(withChildren.Children).Concat(withoutChildren.Attributes).Select(id => _store.GetNode(id)!));
+        await RunAsync("delete node ($a, $d)", ("a", withChildren), ("d", withoutChildren));
+
+        var roots = new List<XdmNode> { _store.GetNode(document.Id)!, withChildren };
+        ShouldAgree(held, roots, "after the removal");
+        var x = held[2];
+        var b = held[4];
+        XdmNode.CompareDocumentOrder(withChildren, x).Should().BeNegative("the element before its attribute");
+        XdmNode.CompareDocumentOrder(x, b).Should().BeNegative("an attribute before the children");
+        var z = held[6];
+        Math.Sign(XdmNode.CompareDocumentOrder(withoutChildren, z)).Should().Be(withoutChildren.Id.Value.CompareTo(z.Id.Value), "by id");
+        _store.OrderStateForTests(document.TreeOrdinal)!.Value.Detached.Should().Be(5, "the subtree of a: a, two attributes, two children");
     }
 
     // A host's list puts a recorded root under a node of another recorded tree, between two nodes the
