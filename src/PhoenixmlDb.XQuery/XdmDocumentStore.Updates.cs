@@ -43,18 +43,13 @@ public sealed partial class XdmDocumentStore : IUpdatableNodeStore, IAttributeUp
         return node;
     }
 
-    void IUpdatableNodeStore.RemoveNode(NodeId id)
-    {
-        Detach(id);
-        _nodes.Remove(id);
-    }
+    void IUpdatableNodeStore.RemoveNode(NodeId id) => _nodes.Remove(id);
 
     void IUpdatableNodeStore.InsertChild(NodeId parent, NodeId child, int position)
     {
         if (OwnChildren(parent) is not { } list)
             return;
         list.Insert(Math.Clamp(position, 0, list.Count), child);
-        Placed(child, parent);
         ChildrenChanged(parent);
     }
 
@@ -63,7 +58,6 @@ public sealed partial class XdmDocumentStore : IUpdatableNodeStore, IAttributeUp
         if (OwnChildren(parent) is not { } list)
             return;
         list.Add(child);
-        Placed(child, parent);
         ChildrenChanged(parent);
     }
 
@@ -71,7 +65,6 @@ public sealed partial class XdmDocumentStore : IUpdatableNodeStore, IAttributeUp
     {
         if (OwnChildren(parent) is not { } list)
             return;
-        Detach(child);
         list.Remove(child);
         ChildrenChanged(parent);
     }
@@ -92,10 +85,7 @@ public sealed partial class XdmDocumentStore : IUpdatableNodeStore, IAttributeUp
                 if (OwnChildren(node) is not { } children)
                     return;
                 foreach (var child in children)
-                {
-                    Detach(child);
                     _nodes.Remove(child);
-                }
                 children.Clear();
                 if (value.Length > 0)
                 {
@@ -103,7 +93,6 @@ public sealed partial class XdmDocumentStore : IUpdatableNodeStore, IAttributeUp
                     text.Parent = node;
                     RegisterNode(text);
                     children.Add(text.Id);
-                    Placed(text.Id, node);
                 }
                 ChildrenChanged(node);
                 break;
@@ -149,7 +138,6 @@ public sealed partial class XdmDocumentStore : IUpdatableNodeStore, IAttributeUp
             var own = Own(attribute);
             own.Parent = element;
             list.Add(own.Id);
-            Placed(own.Id, element);
         }
     }
 
@@ -159,7 +147,6 @@ public sealed partial class XdmDocumentStore : IUpdatableNodeStore, IAttributeUp
         var at = list?.IndexOf(target) ?? -1;
         if (at < 0)
             return false;
-        Detach(target);
         list!.RemoveAt(at);
         _nodes.Remove(target);
         foreach (var attribute in replacements)
@@ -167,7 +154,6 @@ public sealed partial class XdmDocumentStore : IUpdatableNodeStore, IAttributeUp
             var own = Own(attribute);
             own.Parent = element;
             list.Insert(at++, own.Id);
-            Placed(own.Id, element);
         }
         return true;
     }

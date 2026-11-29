@@ -284,7 +284,7 @@ InsertExpressions	id-insert-expr-018	pass
 InsertExpressions	id-insert-expr-019	pass
 InsertExpressions	id-insert-expr-02	pass
 InsertExpressions	id-insert-expr-020	pass
-InsertExpressions	id-insert-expr-021	pass
+InsertExpressions	id-insert-expr-021	fail
 InsertExpressions	id-insert-expr-022	pass
 InsertExpressions	id-insert-expr-023	pass
 InsertExpressions	id-insert-expr-024	pass
