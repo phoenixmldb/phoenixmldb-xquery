@@ -54,7 +54,7 @@ public sealed class InnermostFunction : XQueryFunction
                 if (ReferenceEquals(other, node)) continue;
                 for (var current = other; current.Parent is { } parentId && parentId != NodeId.None;)
                 {
-                    if ((qec?.LoadNode(current, parentId) ?? context.NodeStore?.GetNode(parentId)) is not XdmNode parent)
+                    if (ParentOf(current, parentId, qec, context) is not XdmNode parent)
                         break;
                     if (parent.DocumentOrderKey == node.DocumentOrderKey)
                     {
@@ -74,4 +74,12 @@ public sealed class InnermostFunction : XQueryFunction
         return ValueTask.FromResult<object?>(result.Count == 0 ? null
             : result.Count == 1 ? (object?)result[0] : result.Cast<object?>().ToArray());
     }
+
+    // A node of a store gets its parent only from that store. Only a node that no store holds is
+    // read in the query's stores: with a fallback to the query's store, a parent id that the node's
+    // own store did not know named a node of another tree there.
+    private static XdmNode? ParentOf(XdmNode current, NodeId parentId, Execution.QueryExecutionContext? qec, Ast.ExecutionContext context)
+        => qec != null ? qec.LoadNode(current, parentId)
+            : current.Store is { } own ? own.GetNode(parentId)
+            : context.NodeStore?.GetNode(parentId);
 }

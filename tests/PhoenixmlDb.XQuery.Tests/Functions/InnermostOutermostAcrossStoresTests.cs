@@ -1,5 +1,6 @@
 using AwesomeAssertions;
 using PhoenixmlDb.Core;
+using PhoenixmlDb.Xdm;
 using PhoenixmlDb.Xdm.Nodes;
 using PhoenixmlDb.XQuery.Execution;
 using Xunit;
@@ -97,5 +98,56 @@ public class InnermostOutermostAcrossStoresTests
     {
         (await RunAsync("outermost", _rA, _rB)).Should().Be("r=a,r=b");
         (await RunAsync("innermost", _xA, _xB)).Should().Be("x=a,x=b");
+    }
+
+    // A node of a store gets its parent only from that store. Here the node's store does not know
+    // its parent id, and the query's store has a node with that id, which is in the input: the walk
+    // ends at the node, and does not take the query's node for its parent.
+    [Fact]
+    public async Task A_parent_id_that_the_node_s_own_store_does_not_know_is_not_read_in_the_query_s_store()
+    {
+        var store = new NodesOnlyStore();
+        var y = store.Add(new XdmElement
+        {
+            Id = new NodeId(_rA.Id.Value + 1000),
+            Document = new DocumentId(0),
+            TreeOrdinal = _rA.TreeOrdinal + 1,
+            Parent = _rA.Id,
+            Namespace = NamespaceId.None,
+            LocalName = "y",
+            Attributes = new List<NodeId>(),
+            Children = new List<NodeId>(),
+            NamespaceDeclarations = new List<NamespaceBinding>(),
+        });
+        store.GetNode(_rA.Id).Should().BeNull();
+        _storeA.GetNode(_rA.Id).Should().BeSameAs(_rA);
+
+        (await RunAsync("outermost", _rA, y)).Should().Be("r=a,y=");
+        (await RunAsync("innermost", _rA, y)).Should().Be("r=a,y=");
+        (await RunAsync("outermost", y, _rA)).Should().Be("r=a,y=");
+        (await RunAsync("innermost", y, _rA)).Should().Be("r=a,y=");
+    }
+
+    // A store that holds only the nodes added to it.
+    private sealed class NodesOnlyStore : IXdmNodeStore
+    {
+        private readonly Dictionary<NodeId, XdmNode> _nodes = new();
+
+        public XdmNode Add(XdmNode node)
+        {
+            node.AttachStore(this);
+            _nodes[node.Id] = node;
+            return node;
+        }
+
+        public XdmNode? GetNode(NodeId id) => _nodes.GetValueOrDefault(id);
+
+        public string? GetNamespaceUri(NamespaceId id) => id == NamespaceId.None ? "" : null;
+
+        public bool TryGetNamespaceId(string uri, out NamespaceId id)
+        {
+            id = NamespaceId.None;
+            return uri.Length == 0;
+        }
     }
 }
