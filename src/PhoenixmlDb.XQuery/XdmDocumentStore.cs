@@ -455,6 +455,12 @@ public sealed partial class XdmDocumentStore : INodeBuilder, IDocumentResolver, 
         // The node's ids and namespace ids are this store's; Store says so to an engine that
         // meets the node outside this store (xslt BUGS.md #124).
         node.AttachStore(this);
+        // A new object for an id that a changed tree has: its lists can differ from the old one's.
+        if (_changedTrees is not null && Stored(node.Id) is { } old && !ReferenceEquals(old, node))
+        {
+            Reregister(old, node);
+            return;
+        }
         _nodes[node.Id] = node;
     }
 

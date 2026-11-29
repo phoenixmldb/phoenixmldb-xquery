@@ -28,7 +28,8 @@ namespace PhoenixmlDb.XQuery;
 /// place in a walk: a node, its attributes, its children); every other node has the key (its id, 0) and
 /// comes before the placed nodes of a root with that id. Only stored nodes are read, so two objects of
 /// one node have one key. The rule that keeps the order total: every node object whose id is placed is
-/// marked (a record, <see cref="Placed"/> and <see cref="Execution.NodeReplacement"/> mark them), so an unmarked node has the key (id, 0), and its comparison by id agrees with the keys.
+/// marked (a record, <see cref="Placed"/>, <see cref="Execution.NodeReplacement"/> and a new object for an id mark
+/// them), so an unmarked node has the key (id, 0), and its comparison by id agrees with the keys.
 /// </para>
 /// <para>
 /// The keys are found in two ways that give the same order. A comparison compares the paths of the two
@@ -390,6 +391,27 @@ public sealed partial class XdmDocumentStore : IXdmDocumentOrder, IXdmStoreMarks
         detached.Roots.Add(id);
         detached.Size += count;
         Forget(detached);
+    }
+
+    // A new object for an id that the store holds (a host's RegisterNode): its lists can differ. Its
+    // subtree is marked, and the parts of its ordinal are forgotten.
+    private void Reregister(XdmNode old, XdmNode replacement)
+    {
+        _lastPlaced = default;
+        if (PartOf(old) is { } before)
+            before.Size = Math.Max(0, before.Size - Visit(old, static _ => true));
+        foreach (var ordinal in new[] { old.TreeOrdinal, replacement.TreeOrdinal })
+        {
+            if (_changedTrees!.GetValueOrDefault(ordinal) is { } trees)
+            {
+                Forget(trees.Live);
+                Forget(trees.Detached);
+            }
+        }
+        _nodes[replacement.Id] = replacement;
+        var count = Mark(replacement);
+        if (PartOf(replacement) is { } after)
+            after.Size += count;
     }
 
     private static void Forget(Part part)

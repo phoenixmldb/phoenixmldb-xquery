@@ -431,4 +431,23 @@ public class DocumentOrderModesTests
         await RunAsync("delete node $a", ("a", _store.GetNode(a.Id)));
         ShouldAgree(held.Concat(Reference(Roots()).Keys.Select(id => _store.GetNode(id)!)).ToList(), Roots(a), "taken out again");
     }
+
+    // A host registers a new object for a node of a changed tree, with its children in another order,
+    // after an index of the tree was built: the order is the new object's.
+    [Fact]
+    public async Task A_new_object_for_a_node_gives_the_order_of_its_lists()
+    {
+        var document = _store.LoadFromString("<r><a/><b/><c/></r>", "urn:register");
+        await RunAsync("insert node <x/> as last into $d/r", ("d", document));
+        var root = (XdmElement)_store.GetNode(((XdmDocument)_store.GetNode(document.Id)!).Children[0])!;
+        var children = root.Children.Select(id => _store.GetNode(id)!).ToList();
+        _store.OrderModeForTests = 1;
+        XdmNode.CompareDocumentOrder(children[0], children[1]).Should().BeNegative();
+        _store.OrderModeForTests = 0;
+
+        _store.RegisterNode(NodeReplacement.Element(root, children: root.Children.Reverse().ToList()));
+        var roots = new List<XdmNode> { _store.GetNode(document.Id)! };
+        ShouldAgree(children.Prepend(root).ToList(), roots, "after the new object");
+        XdmNode.CompareDocumentOrder(children[0], children[1]).Should().BePositive("a is now after b");
+    }
 }
