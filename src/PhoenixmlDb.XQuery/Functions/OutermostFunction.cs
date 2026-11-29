@@ -39,27 +39,24 @@ public sealed class OutermostFunction : XQueryFunction
             if (seen.Add(n.DocumentOrderKey))
                 nodeList.Add(n);
         }
-        // Build a set of NodeIds in the input for fast ancestor-membership lookup. This is a
-        // structural (within-tree) test, not a document-order comparison: a node's ancestors
-        // always live in the same tree/store, so NodeId is the correct key. Cross-store parent
-        // resolution (escaping nodes) is out of scope for #188.
-        var nodeIdSet = new HashSet<NodeId>(nodeList.Select(n => n.Id));
-
+        // The ancestor test compares nodes, by the key that identifies a node, not ids: the nodes
+        // can be of two stores, and two stores give the same ids. With a set of ids, a node whose
+        // parent had the id of a node of the other store had an "ancestor" in the set, and was
+        // dropped. Each parent is read in the store of the node below it.
         var result = new List<XdmNode>();
         foreach (var node in nodeList)
         {
             bool hasAncestorInSet = false;
-            var parentId = node.Parent;
-            while (parentId.HasValue && parentId.Value != NodeId.None)
+            for (var current = node; current.Parent is { } parentId && parentId != NodeId.None;)
             {
-                if (nodeIdSet.Contains(parentId.Value))
+                if (ParentOf(current, parentId, qec, context) is not XdmNode parent)
+                    break;
+                if (seen.Contains(parent.DocumentOrderKey))
                 {
                     hasAncestorInSet = true;
                     break;
                 }
-                // Walk up the parent chain using LoadNode for proper provider resolution
-                var parentNode = qec?.LoadNode(node, parentId.Value) ?? context.NodeStore?.GetNode(parentId.Value);
-                parentId = (parentNode as XdmNode)?.Parent;
+                current = parent;
             }
             if (!hasAncestorInSet)
                 result.Add(node);
@@ -70,4 +67,12 @@ public sealed class OutermostFunction : XQueryFunction
         return ValueTask.FromResult<object?>(result.Count == 0 ? null
             : result.Count == 1 ? (object?)result[0] : result.Cast<object?>().ToArray());
     }
+
+    // A node of a store gets its parent only from that store. Only a node that no store holds is
+    // read in the query's stores: with a fallback to the query's store, a parent id that the node's
+    // own store did not know named a node of another tree there.
+    private static XdmNode? ParentOf(XdmNode current, NodeId parentId, Execution.QueryExecutionContext? qec, Ast.ExecutionContext context)
+        => qec != null ? qec.LoadNode(current, parentId)
+            : current.Store is { } own ? own.GetNode(parentId)
+            : context.NodeStore?.GetNode(parentId);
 }
