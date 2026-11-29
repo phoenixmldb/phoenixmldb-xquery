@@ -68,7 +68,7 @@ public class DocumentOrderAfterUpdateTests
         await ShouldBeInOrder(engine, expected);
     }
 
-    // db-engine's repro: XQUTS id-insert-expr-021 on works-mod.xml, two hours after the first.
+    // The PhoenixmlDb database's repro: XQUTS id-insert-expr-021 on works-mod.xml, two hours after the first.
     [Fact]
     public async Task Two_nodes_inserted_after_the_first_of_two_siblings_are_between_them()
     {
