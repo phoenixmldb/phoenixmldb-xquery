@@ -456,6 +456,19 @@ public class DocumentOrderModesTests
         var roots = new List<XdmNode> { _store.GetNode(document.Id)! };
         ShouldAgree(children.Prepend(root).Append(_store.GetNode(root.Id)!).ToList(), roots, "after the new object");
         XdmNode.CompareDocumentOrder(children[0], children[1]).Should().BePositive("a is now after b");
+
+        // A new object whose list places a node that no tree held before, as its first child.
+        var added = new XdmElement
+        {
+            Id = ((INodeBuilder)_store).AllocateId(), Document = root.Document, Parent = root.Id, TreeOrdinal = root.TreeOrdinal,
+            LocalName = "z", Namespace = root.Namespace, Attributes = [], Children = [], NamespaceDeclarations = [],
+            StringValueResolver = _ => "",
+        };
+        _store.RegisterNode(added);
+        var current = (XdmElement)_store.GetNode(root.Id)!;
+        _store.RegisterNode(NodeReplacement.Element(current, children: [added.Id, .. current.Children]));
+        ShouldAgree(children.Prepend(root).Append(added).ToList(), roots, "after a new object that lists a new node first");
+        XdmNode.CompareDocumentOrder(added, children[0]).Should().BeNegative("z is the first child");
     }
 
     // A list that holds a node two times: the first entry counts. A host's RemoveChild removes the first
@@ -568,8 +581,13 @@ public class DocumentOrderModesTests
         held.Add(d);
         _store.RegisterNode(Copy(d));
         await RunAsync("insert node <m/> as first into $d/s, insert node $o/o into $d/s", ("d", two), ("o", other));
+        // A host's new object for the root of a subtree that an update took out.
+        var b = Child(one, 1);
+        held.Add(b);
+        await RunAsync("delete node $b", ("b", b));
+        _store.RegisterNode(Copy(b));
 
-        IReadOnlyList<XdmNode> roots = [_store.GetNode(one.Id)!, _store.GetNode(two.Id)!];
+        IReadOnlyList<XdmNode> roots = [_store.GetNode(one.Id)!, _store.GetNode(two.Id)!, _store.GetNode(b.Id)!];
         var nodes = Reference(roots).Keys.Select(id => _store.GetNode(id)!).Concat(held).ToList();
         ShouldAgree(nodes, roots, "after the new objects and the updates");
         foreach (var old in held)
