@@ -49,8 +49,9 @@ namespace PhoenixmlDb.XQuery;
 public sealed partial class XdmDocumentStore : IXdmDocumentOrder, IXdmStoreMarksOrder
 {
     // Work units, measured: a node of a walk; a step to a parent; an entry that a scan of a list
-    // examined (a vectorized span scan), and one that the scan of another list type examined.
-    private const long WalkedNode = 100, ParentStep = 15, SpanEntry = 1, LoopEntry = 6;
+    // examined (a vectorized span scan), and one that the scan of another list type examined; and the
+    // fixed cost of a key that a comparison finds by its path (half of the fixed cost of one comparison).
+    private const long WalkedNode = 100, ParentStep = 15, SpanEntry = 1, LoopEntry = 6, PathKey = 6;
 
     // The trees whose order an update changed, by tree ordinal. Null until an update changes one.
     private Dictionary<ulong, ChangedTrees>? _changedTrees;
@@ -137,7 +138,7 @@ public sealed partial class XdmDocumentStore : IXdmDocumentOrder, IXdmStoreMarks
         // The path of the stored node. Its work counts for a part whose index is not built.
         if (Stored(node.Id) is not { } stored)
             return notPlaced;
-        long work = 0;
+        long work = PathKey;
         var placed = PathToTop(stored, out var root, ref work);
         var charged = live is null ? trees.Live : trees.Detached;
         Interlocked.Add(ref charged.Work, work);
