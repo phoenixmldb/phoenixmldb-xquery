@@ -301,4 +301,97 @@ public class DocumentOrderAfterUpdateTests
         result.Should().BeNegative();
         first.Id.Value.Should().BeGreaterThan(second.Id.Value, "the inserted node keeps the id the update gave it");
     }
+
+    // The copies of one copy modify expression share one tree ordinal, and an update gave the
+    // nodes it put into one copy ids after the nodes of the copies after it: after
+    // `insert node <k/> into $c`, k (a child of $c) came after the nodes of $d. Each copy is one
+    // block, in the order of its children lists, for a path, a union, intersect, except, << and
+    // >>. The checks use names: a wrong order inside one copy also keeps the copies apart.
+    [Theory]
+    [InlineData("insert node <k/> into $c", "y,y1,k|z,z1")]
+    [InlineData("insert node <k/> as first into $c", "y,k,y1|z,z1")]
+    [InlineData("(insert node <k/> into $c, insert node <m/> into $d)", "y,y1,k|z,z1,m")]
+    [InlineData("replace node $c/y1 with <k/>", "y,k|z,z1")]
+    [InlineData("insert node <k/> into $d", "y,y1|z,z1,k")]
+    [InlineData("rename node $c as 'q'", "q,y1|z,z1")]
+    public async Task The_copies_of_one_copy_modify_are_each_one_block_in_document_order(string update, string trees)
+        => await CopiesShouldBeInOrder("$c := <y><y1/></y>, $d := <z><z1/></z>", update, "($c, $d)", trees);
+
+    [Fact]
+    public async Task An_insert_into_the_middle_one_of_three_copies_keeps_each_copy_one_block()
+        => await CopiesShouldBeInOrder("$c := <y><y1/></y>, $e := <w><w1/></w>, $d := <z><z1/></z>",
+            "insert node <k/> into $e", "($c, $e, $d)", "y,y1|w,w1,k|z,z1");
+
+    private static async Task CopiesShouldBeInOrder(string copies, string update, string returned, string trees)
+    {
+        var store = new XdmDocumentStore();
+        var engine = new QueryEngine(nodeProvider: store, documentResolver: store);
+        var copy = $"copy {copies} modify {update} return {returned}";
+
+        // The precondition: the copies have one tree ordinal.
+        var roots = new List<XdmNode>();
+        var compiled = engine.Compile(copy);
+        compiled.Success.Should().BeTrue(string.Join("; ", compiled.Errors.Select(e => e.Message)));
+        await foreach (var item in engine.ExecuteAsync(compiled.ExecutionPlan!))
+            roots.Add((XdmNode)item!);
+        roots.Select(n => n.TreeOrdinal).Distinct().Should().ContainSingle();
+
+        var results = (await RunAsync(engine, $$"""
+            let $roots := {{copy}}
+            let $all := $roots/descendant-or-self::*
+            return (
+              string-join($roots ! serialize(.), '|'),
+              string-join($all ! name(), ' '),
+              string-join(($roots//* | $roots) ! name(), ' '),
+              string-join(($all intersect ($roots//* | $roots)) ! name(), ' '),
+              string-join(($all except $roots[1]) ! name(), ' '),
+              string-join(for $a in $all, $b in $all where not($a is $b)
+                return name($a) || (if ($a << $b) then '<' else '') || (if ($a >> $b) then '>' else '') || name($b), ' ')
+            )
+            """)).Split(',');
+
+        // The trees, each in the order of its children lists (its serialization).
+        var expected = trees.Split('|').Select(t => t.Split(',')).ToList();
+        results[0].Split('|').Select(ElementNames).Should().BeEquivalentTo(expected, o => o.WithStrictOrdering());
+
+        // Each tree is one block in its own order; the blocks may come in any order.
+        var path = results[1].Split(' ');
+        var blocks = new List<int>();
+        for (var i = 0; i < path.Length;)
+        {
+            var tree = expected.FindIndex(t => t[0] == path[i]);
+            tree.Should().BeGreaterThanOrEqualTo(0, $"{path[i]} starts a tree in {results[1]}");
+            blocks.Should().NotContain(tree, $"each tree is one block in {results[1]}");
+            path.Skip(i).Take(expected[tree].Length).Should().Equal(expected[tree], $"the path gives {results[1]}");
+            blocks.Add(tree);
+            i += expected[tree].Length;
+        }
+        blocks.Should().HaveCount(expected.Count);
+
+        results[2].Should().Be(results[1], "a union is in document order");
+        results[3].Should().Be(results[1], "intersect is in document order");
+        results[4].Should().Be(string.Join(" ", path.Where(n => n != expected[0][0])), "except is in document order");
+        foreach (var pair in results[5].Split(' '))
+        {
+            var before = pair.IndexOf('<');
+            var after = pair.IndexOf('>');
+            (before >= 0 ^ after >= 0).Should().BeTrue($"exactly one of << and >> is true for {pair}");
+            var at = Math.Max(before, after);
+            var a = Array.IndexOf(path, pair[..at]);
+            var b = Array.IndexOf(path, pair[(at + 1)..]);
+            (before >= 0).Should().Be(a < b, $"{pair} agrees with the path {results[1]}");
+        }
+    }
+
+    private static string[] ElementNames(string xml)
+    {
+        var names = new List<string>();
+        using var reader = System.Xml.XmlReader.Create(new StringReader(xml));
+        while (reader.Read())
+        {
+            if (reader.NodeType == System.Xml.XmlNodeType.Element)
+                names.Add(reader.Name);
+        }
+        return [.. names];
+    }
 }
