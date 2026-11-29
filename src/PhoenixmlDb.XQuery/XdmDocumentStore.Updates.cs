@@ -47,7 +47,6 @@ public sealed partial class XdmDocumentStore : IUpdatableNodeStore, IAttributeUp
     {
         Detach(id);
         _nodes.Remove(id);
-        ForgetOrder();
     }
 
     void IUpdatableNodeStore.InsertChild(NodeId parent, NodeId child, int position)
@@ -72,8 +71,8 @@ public sealed partial class XdmDocumentStore : IUpdatableNodeStore, IAttributeUp
     {
         if (OwnChildren(parent) is not { } list)
             return;
+        Detach(child);
         list.Remove(child);
-        ForgetOrder();
         ChildrenChanged(parent);
     }
 
@@ -98,7 +97,6 @@ public sealed partial class XdmDocumentStore : IUpdatableNodeStore, IAttributeUp
                     _nodes.Remove(child);
                 }
                 children.Clear();
-                ForgetOrder();
                 if (value.Length > 0)
                 {
                     var text = new XdmText { Id = AllocateNodeId(), Document = element.Document, Value = value };
@@ -161,9 +159,9 @@ public sealed partial class XdmDocumentStore : IUpdatableNodeStore, IAttributeUp
         var at = list?.IndexOf(target) ?? -1;
         if (at < 0)
             return false;
+        Detach(target);
         list!.RemoveAt(at);
         _nodes.Remove(target);
-        ForgetOrder();
         foreach (var attribute in replacements)
         {
             var own = Own(attribute);

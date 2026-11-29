@@ -1,0 +1,329 @@
+using AwesomeAssertions;
+using PhoenixmlDb.Core;
+using PhoenixmlDb.Xdm.Nodes;
+using PhoenixmlDb.XQuery.Execution;
+using Xunit;
+
+namespace PhoenixmlDb.XQuery.Tests.Execution;
+
+/// <summary>
+/// The store finds the document order of a changed tree in two ways: from the paths of the two nodes,
+/// and from an index that a walk builds once the comparisons did the work of a walk. These tests run
+/// each way on its own (<see cref="XdmDocumentStore.OrderModeForTests"/>) and the two together, and
+/// compare them with a reference that reads only the public child and attribute lists.
+/// </summary>
+public class DocumentOrderModesTests
+{
+    private readonly XdmDocumentStore _store = new();
+    private readonly QueryEngine _engine;
+
+    public DocumentOrderModesTests() => _engine = new QueryEngine(nodeProvider: _store, documentResolver: _store);
+
+    private async Task<List<object?>> RunAsync(string query, params (string Name, object? Value)[] variables)
+    {
+        var prolog = string.Concat(variables.Select(v => $"declare variable ${v.Name} external; "));
+        var compiled = _engine.Compile(prolog + query);
+        compiled.Success.Should().BeTrue(query + ": " + string.Join("; ", compiled.Errors.Select(e => e.Message)));
+        var context = _engine.CreateContext();
+        foreach (var (name, value) in variables)
+            context.SetExternalVariable(name, value);
+        var items = new List<object?>();
+        await foreach (var item in compiled.ExecutionPlan!.ExecuteAsync(context))
+            items.Add(item);
+        return items;
+    }
+
+    private async Task<XdmNode> NodeAsync(string query, params (string Name, object? Value)[] variables)
+        => (XdmNode)(await RunAsync(query, variables)).Single()!;
+
+    // The reference: a walk of each root through the public lists (a node, its attributes, its
+    // children), following a listed node only when it is in the store and its Parent is the owner.
+    private Dictionary<NodeId, (int Root, int Position)> Reference(IReadOnlyList<XdmNode> roots)
+    {
+        var keys = new Dictionary<NodeId, (int Root, int Position)>();
+        for (var r = 0; r < roots.Count; r++)
+        {
+            var position = 0;
+            var pending = new Stack<XdmNode>();
+            pending.Push(roots[r]);
+            while (pending.Count > 0)
+            {
+                var node = pending.Pop();
+                if (!keys.TryAdd(node.Id, (r, position++)))
+                    continue;
+                if (node is XdmElement element)
+                {
+                    foreach (var id in element.Attributes)
+                    {
+                        if (_store.GetNode(id) is XdmAttribute attribute && attribute.Parent == node.Id)
+                            keys.TryAdd(id, (r, position++));
+                    }
+                }
+                var children = node switch { XdmElement e => e.Children, XdmDocument d => d.Children, _ => [] };
+                for (var i = children.Count - 1; i >= 0; i--)
+                {
+                    if (_store.GetNode(children[i]) is { } child and not XdmAttribute && child.Parent == node.Id)
+                        pending.Push(child);
+                }
+            }
+        }
+        return keys;
+    }
+
+    private int[][] Signs(IReadOnlyList<XdmNode> nodes, int mode)
+    {
+        _store.OrderModeForTests = mode;
+        var signs = new int[nodes.Count][];
+        for (var i = 0; i < nodes.Count; i++)
+        {
+            signs[i] = new int[nodes.Count];
+            for (var j = 0; j < nodes.Count; j++)
+                signs[i][j] = Math.Sign(XdmNode.CompareDocumentOrder(nodes[i], nodes[j]));
+        }
+        _store.OrderModeForTests = 0;
+        return signs;
+    }
+
+    // The two ways and the two together give the same sign for every pair, both ways round; the pairs
+    // of one reference root have the reference's order; a sort gives a list where every pair agrees.
+    private void ShouldAgree(IReadOnlyList<XdmNode> nodes, IReadOnlyList<XdmNode> roots, string where)
+    {
+        var together = Signs(nodes, 0);
+        var paths = Signs(nodes, 2);
+        var index = Signs(nodes, 1);
+        var reference = Reference(roots);
+        for (var i = 0; i < nodes.Count; i++)
+        {
+            for (var j = 0; j < nodes.Count; j++)
+            {
+                var pair = $"{where}: nodes {nodes[i].Id.Value} ({nodes[i].NodeKind}) and {nodes[j].Id.Value} ({nodes[j].NodeKind})";
+                paths[i][j].Should().Be(index[i][j], pair + ": paths and index");
+                together[i][j].Should().Be(index[i][j], pair + ": both ways together and index");
+                paths[i][j].Should().Be(-paths[j][i], pair + ": one way");
+                if (reference.TryGetValue(nodes[i].Id, out var a) && reference.TryGetValue(nodes[j].Id, out var b) && a.Root == b.Root)
+                    paths[i][j].Should().Be(Math.Sign(a.Position.CompareTo(b.Position)), pair + ": the reference");
+            }
+        }
+        var sorted = nodes.ToList();
+        sorted.Sort(XdmNode.CompareDocumentOrder);
+        for (var i = 0; i < sorted.Count; i++)
+        {
+            for (var j = i + 1; j < sorted.Count; j++)
+                XdmNode.CompareDocumentOrder(sorted[i], sorted[j]).Should().BeLessThanOrEqualTo(0, $"{where}: the sorted list at {i} and {j}");
+        }
+    }
+
+    private static ulong Next(ref ulong state, int bound)
+    {
+        state = state * 6364136223846793005UL + 1442695040888963407UL;
+        return (state >> 33) % (ulong)bound;
+    }
+
+    // Random updates of a parsed document and of two constructed trees (one tree ordinal), copies of a
+    // copy modify expression, and the subtrees that the updates take out. After each update every node
+    // object the test saw is compared with every other: old objects too.
+    [Theory]
+    [InlineData(1UL)]
+    [InlineData(2UL)]
+    [InlineData(3UL)]
+    [InlineData(4UL)]
+    [InlineData(5UL)]
+    [InlineData(6UL)]
+    [InlineData(7UL)]
+    [InlineData(8UL)]
+    [InlineData(9UL)]
+    [InlineData(10UL)]
+    [InlineData(11UL)]
+    [InlineData(12UL)]
+    public async Task Paths_and_index_give_the_order_of_the_lists_after_random_updates(ulong seed)
+    {
+        var state = seed;
+        var document = _store.LoadFromString("<r a='1'><e><f/>t1<g b='2'/></e><e><f/></e>t2<h><i><j/></i></h></r>", "urn:doc" + seed);
+        var trees = await RunAsync("(<c1 x='1'><k/><l><m/></l></c1>, <c2><n/>t3<o y='2'/></c2>)");
+        var roots = new List<XdmNode> { document };
+        roots.AddRange(trees.Cast<XdmNode>());
+        var seen = new List<XdmNode>();
+        var seenObjects = new HashSet<XdmNode>(ReferenceEqualityComparer.Instance);
+        for (var step = 0; step < 30; step++)
+        {
+            var current = roots.Select(r => _store.GetNode(r.Id) ?? r).ToList();
+            var placed = Reference(current).Keys.Select(id => _store.GetNode(id)).OfType<XdmNode>().ToList();
+            foreach (var node in placed)
+            {
+                if (seenObjects.Add(node))
+                    seen.Add(node);
+            }
+            var nodes = seen.Count <= 120 ? seen : seen.Where((_, i) => i % ((seen.Count / 120) + 1) == 0).ToList();
+            ShouldAgree(nodes, current, $"seed {seed}, before step {step}");
+
+            var k = step + 1;
+            var candidates = placed.Where(n => n is not XdmDocument).ToList();
+            var target = candidates[(int)Next(ref state, candidates.Count)];
+            var parentInTable = target.Parent is { } p && _store.GetNode(p) is not null && !roots.Any(r => r.Id == target.Id);
+            string? query = (Next(ref state, 12), target) switch
+            {
+                (0, XdmElement) => $"insert node <n{k} a='{k}'><m{k}/></n{k}> as first into $t",
+                (1, XdmElement) => $"insert node (<p{k}/>, 'x{k}') as last into $t",
+                (2, XdmElement) => $"insert node attribute b{k} {{'v'}} into $t",
+                (3, XdmElement) => $"replace value of node $t with 'v{k}'",
+                (4, not XdmAttribute) when parentInTable => $"insert node <q{k}><s{k}/></q{k}> before $t",
+                (5, not XdmAttribute) when parentInTable => $"insert node ('y{k}', <u{k}/>) after $t",
+                (6, _) when parentInTable => "delete node $t",
+                (7, not XdmAttribute) when parentInTable => $"replace node $t with <r{k}><s{k}/>z{k}</r{k}>",
+                (8, XdmAttribute) when parentInTable => $"replace node $t with attribute c{k} {{'w'}}",
+                (9, XdmElement or XdmAttribute) => $"rename node $t as 'z{k}'",
+                (10, XdmElement) => $"copy $c := $t modify insert node <w{k}/> as first into $c return $c",
+                (11, not XdmAttribute) when parentInTable => "delete node $t",
+                _ => null,
+            };
+            if (query is null)
+                continue;
+            if (query.StartsWith("delete", StringComparison.Ordinal) || query.StartsWith("replace node", StringComparison.Ordinal))
+            {
+                // A taken-out element with children keeps its order: a root of the reference.
+                if (target is XdmElement { Children.Count: > 0 } or XdmDocument { Children.Count: > 0 })
+                    roots.Add(target);
+            }
+            var result = await RunAsync(query, ("t", target));
+            if (result.SingleOrDefault() is XdmNode copy)
+                roots.Add(copy);
+        }
+    }
+
+    // Threads compare pairs of one changed tree at the same time. The comparisons by paths reach the
+    // cost of a walk while they run, so threads switch to the index at different times.
+    [Fact]
+    public async Task Threads_that_compare_at_the_same_time_get_the_order_of_the_lists()
+    {
+        var document = _store.LoadFromString(
+            "<r>" + string.Concat(Enumerable.Range(0, 300).Select(i => $"<e i='{i}'><f/><g>t</g></e>")) + "</r>", "urn:threads");
+        var root = (XdmElement)_store.GetNode(document.Children.Single())!;
+        for (var round = 0; round < 3; round++)
+        {
+            var targets = new[] { 5, 150, 290 }.Select(i => _store.GetNode(root.Children[i])!).ToList();
+            foreach (var target in targets)
+                await RunAsync($"insert node <n{round}><o/></n{round}> before $t", ("t", target));
+            var current = _store.GetNode(document.Id)!;
+            var reference = Reference([current]);
+            var nodes = reference.Keys.Select(id => _store.GetNode(id)!).ToList();
+            var ordinal = nodes[0].TreeOrdinal;
+            _store.OrderStateForTests(ordinal)!.Value.LiveBuilt.Should().BeFalse("the update made the index old");
+            var wrong = 0;
+            var start = new Barrier(8);
+            var threads = Enumerable.Range(0, 8).Select(t => Task.Run(() =>
+            {
+                var state = (ulong)(t + 1 + (round * 8));
+                start.SignalAndWait();
+                for (var n = 0; n < 20_000; n++)
+                {
+                    var a = nodes[(int)Next(ref state, nodes.Count)];
+                    var b = nodes[(int)Next(ref state, nodes.Count)];
+                    if (Math.Sign(XdmNode.CompareDocumentOrder(a, b)) != Math.Sign(reference[a.Id].Position.CompareTo(reference[b.Id].Position)))
+                        Interlocked.Increment(ref wrong);
+                }
+            })).ToArray();
+            await Task.WhenAll(threads);
+            wrong.Should().Be(0, $"round {round}");
+            _store.OrderStateForTests(ordinal)!.Value.LiveBuilt.Should().BeTrue($"round {round}: the comparisons did the work of a walk");
+        }
+    }
+
+    // A host's list puts a recorded root under a node of another recorded tree, between two nodes the
+    // same update places under that node: the root is a root no more, and the later node is placed.
+    [Fact]
+    public async Task A_recorded_root_that_a_host_list_puts_under_a_node_is_ordered_in_that_tree()
+    {
+        var trees = await RunAsync("(<t1><p/><q/></t1>, <t2><s/></t2>)");
+        var t1 = (XdmElement)trees[0]!;
+        var t2 = (XdmElement)trees[1]!;
+        await RunAsync("insert node <a/> as first into $t", ("t", t1));
+        await RunAsync("insert node <b/> as first into $t", ("t", t2));
+        var p = _store.GetNode(((XdmElement)_store.GetNode(t1.Id)!).Children[1])!;
+        var store = (IUpdatableNodeStore)_store;
+        var fresh = await NodeAsync("<f/>");
+        var t2Now = _store.GetNode(t2.Id)!;
+        t2Now.Parent = p.Id;
+        store.InsertChild(p.Id, t2.Id, 0);
+        fresh.Parent = p.Id;
+        store.InsertChild(p.Id, fresh.Id, 1);
+        var roots = new List<XdmNode> { _store.GetNode(t1.Id)! };
+        var nodes = Reference(roots).Keys.Select(id => _store.GetNode(id)!).ToList();
+        nodes.Should().Contain(n => n.Id == t2.Id).And.Contain(n => n.Id == fresh.Id);
+        ShouldAgree(nodes, roots, "after the host's list");
+        var q = _store.GetNode(((XdmElement)_store.GetNode(t1.Id)!).Children[2])!;
+        var s = _store.GetNode(((XdmElement)_store.GetNode(t2.Id)!).Children[1])!;
+        XdmNode.CompareDocumentOrder(s, q).Should().BeNegative("s is now inside p, before q");
+        XdmNode.CompareDocumentOrder(s, fresh).Should().BeNegative("s is in t2, which is before f under p");
+    }
+
+    // A node whose stored Parent does not list it is not placed, in both ways: a leaf that a host took out
+    // of its parent's list only, and a node that a host gave another Parent. It is compared by id.
+    [Fact]
+    public async Task A_node_whose_stored_parent_does_not_list_it_is_not_placed()
+    {
+        var document = _store.LoadFromString("<r><a/><b><c/></b><d/><e/></r>", "urn:parent");
+        await RunAsync("insert node <n/> as first into $d/r", ("d", document));
+        var root = (XdmElement)_store.GetNode(((XdmDocument)_store.GetNode(document.Id)!).Children[0])!;
+        var held = Reference([_store.GetNode(document.Id)!]).Keys.Select(id => _store.GetNode(id)!).ToList();
+        var a = _store.GetNode(root.Children[1])!;
+        var e = _store.GetNode(root.Children[4])!;
+        var b = (XdmElement)_store.GetNode(root.Children[2])!;
+        ((IUpdatableNodeStore)_store).RemoveChild(root.Id, a.Id);
+        e.Parent = b.Id;
+        var roots = new List<XdmNode> { _store.GetNode(document.Id)! };
+        var reference = Reference(roots);
+        reference.Should().NotContainKey(a.Id).And.NotContainKey(e.Id);
+        ShouldAgree(held, roots, "after the host's changes");
+        foreach (var node in new[] { a, e })
+        {
+            foreach (var other in held.Where(n => !reference.ContainsKey(n.Id)))
+                Math.Sign(XdmNode.CompareDocumentOrder(node, other)).Should().Be(node.Id.Value.CompareTo(other.Id.Value), "not placed: by id");
+        }
+    }
+
+    // A host's list puts an element under its own child: a cycle of parents. The nodes of the cycle are
+    // not placed (no root reaches them); a comparison ends, and the order stays one order.
+    [Fact]
+    public async Task A_cycle_that_a_host_list_makes_ends_and_keeps_one_order()
+    {
+        var document = _store.LoadFromString("<r><a><b><c/></b></a><d/></r>", "urn:cycle");
+        await RunAsync("insert node <n/> as first into $d/r", ("d", document));
+        var root = (XdmElement)_store.GetNode(((XdmDocument)_store.GetNode(document.Id)!).Children[0])!;
+        var a = _store.GetNode(root.Children[1])!;
+        var b = _store.GetNode(((XdmElement)a).Children[0])!;
+        var held = Reference([_store.GetNode(document.Id)!]).Keys.Select(id => _store.GetNode(id)!).ToList();
+        var store = (IUpdatableNodeStore)_store;
+        store.RemoveChild(root.Id, a.Id);
+        a.Parent = b.Id;
+        store.InsertChild(b.Id, a.Id, 0);
+        var roots = new List<XdmNode> { _store.GetNode(document.Id)! };
+        var compare = Task.Run(() => ShouldAgree(held.Select(n => _store.GetNode(n.Id) ?? n).ToList(), roots, "after the cycle"));
+        await compare.WaitAsync(TimeSpan.FromSeconds(60));
+    }
+
+    // A taken-out subtree that a host places again, under a node of a tree with another tree ordinal,
+    // and that an update then takes out again: the order after each step.
+    [Fact]
+    public async Task A_subtree_taken_out_placed_again_in_another_ordinal_and_taken_out_again_keeps_one_order()
+    {
+        var one = _store.LoadFromString("<r><a><b/><c/></a><d/></r>", "urn:again1");
+        var two = _store.LoadFromString("<s><t/><u/></s>", "urn:again2");
+        await RunAsync("insert node <n/> as first into $d/r", ("d", one));
+        await RunAsync("insert node <m/> as first into $d/s", ("d", two));
+        var a = _store.GetNode(((XdmElement)_store.GetNode(((XdmDocument)_store.GetNode(one.Id)!).Children[0])!).Children[1])!;
+        var held = Reference([a]).Keys.Select(id => _store.GetNode(id)!).ToList();
+        IReadOnlyList<XdmNode> Roots(params XdmNode[] more) => [_store.GetNode(one.Id)!, _store.GetNode(two.Id)!, .. more];
+        await RunAsync("delete node $a", ("a", a));
+        ShouldAgree(held.Concat(Reference(Roots()).Keys.Select(id => _store.GetNode(id)!)).ToList(), Roots(a), "taken out");
+
+        var s = _store.GetNode(((XdmDocument)_store.GetNode(two.Id)!).Children[0])!;
+        a.Parent = s.Id;
+        _store.RegisterNode(a);
+        ((IUpdatableNodeStore)_store).InsertChild(s.Id, a.Id, 1);
+        a.TreeOrdinal.Should().Be(two.TreeOrdinal, "it joined the tree of the other ordinal");
+        ShouldAgree(held.Concat(Reference(Roots()).Keys.Select(id => _store.GetNode(id)!)).ToList(), Roots(), "placed again");
+
+        await RunAsync("delete node $a", ("a", _store.GetNode(a.Id)));
+        ShouldAgree(held.Concat(Reference(Roots()).Keys.Select(id => _store.GetNode(id)!)).ToList(), Roots(a), "taken out again");
+    }
+}

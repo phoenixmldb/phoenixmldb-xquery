@@ -1,3 +1,5 @@
+using System.Collections.Immutable;
+using System.Runtime.InteropServices;
 using PhoenixmlDb.Core;
 using PhoenixmlDb.Xdm.Nodes;
 
@@ -14,175 +16,199 @@ namespace PhoenixmlDb.XQuery;
 /// every old one, while the children lists, and so the serialization, had it in its place.
 /// </para>
 /// <para>
-/// A change of a tree's children or attributes records the tree's root under its tree ordinal. The
-/// order of the nodes of a recorded tree is computed when it is first asked for, by a walk of the
-/// tree in document order (a node, its attributes, its children), and it is forgotten at the next
-/// change of the store's trees. Node ids do not change. A tree ordinal with no recorded tree is not
-/// answered (<c>false</c>), and its nodes are compared by id as before.
+/// A change of a tree's children or attributes records the tree's root under its tree ordinal, and marks
+/// the tree's nodes, so that <see cref="XdmNode.CompareDocumentOrder"/> asks this store for them
+/// (<see cref="IXdmStoreMarksOrder"/>). A tree that no update changed is not recorded, its nodes are not
+/// marked, and they are compared by id, as before. Node ids do not change.
 /// </para>
 /// <para>
-/// For a tree ordinal with recorded trees, the key of a node in one of them is its tree's root and
-/// its place in the walk; the key of another node with that ordinal (another tree that shares the
-/// ordinal, as constructed trees and the copies of one copy modify expression do) is its own id,
-/// before the nodes of a tree whose root has a higher id. The trees keep their order by root, and
-/// each tree is together.
+/// A node is PLACED in a recorded tree when the tree's root reaches it through the stored child and
+/// attribute lists, where each listed node is in the node table and its stored Parent is the node that
+/// lists it (the first entry counts when a list has a node two times). Its key is (the root's id, its
+/// place in a walk: a node, its attributes, its children); every other node has the key (its id, 0) and
+/// comes before the placed nodes of a root with that id. Only stored nodes are read, so two objects of
+/// one node have one key. The rule that keeps the order total: every node object whose id is placed is
+/// marked (a record, <see cref="Placed"/> and <see cref="Execution.NodeReplacement"/> mark them), so an unmarked node has the key (id, 0), and its comparison by id agrees with the keys.
 /// </para>
 /// <para>
-/// <see cref="XdmNode.CompareDocumentOrder"/> asks this store only for a node it marked
-/// (<see cref="IXdmStoreMarksOrder"/>), so a comparison of nodes of trees that no update changed
-/// costs no more than before. The rule this store keeps: every node object whose id the walk
-/// orders is marked. The walk that records a tree marks all its nodes before any comparison can
-/// use the record; a node an update puts into a tree is marked; and a replacement marks both the
-/// old and the new object, so that an object a host kept from before the change is marked too.
-/// An unmarked node then has the key (its id, 0), its id compares as its key does, and the order is
-/// one total order (see <see cref="XdmNode.CompareDocumentOrder"/>).
+/// The keys are found in two ways that give the same order. A comparison compares the paths of the two
+/// nodes to their root (their places in the stored lists, attributes before children). When this work in
+/// one part of an ordinal reaches the cost of a walk of that part, a walk computes the part's keys, and
+/// each key is then one lookup, until the next change of the part. An ordinal has two parts: its trees,
+/// and the subtrees that an update took out of them (a host can still hold one), so that a walk of the
+/// trees does not also walk the subtrees removed before.
 /// </para>
 /// <para>
-/// A node that an update took out of a recorded tree (delete, replace node, replace value of an
-/// element) is the root of its subtree, which stays in the store but is no longer reached by the
-/// walk of its tree. It is recorded as a tree of its own, by the node object, as it is no longer in
-/// the node table, so its subtree keeps its order.
+/// Threads: the store is changed on one thread, with no reads at the same time. A reader writes only a
+/// complete index (with <see cref="Volatile.Write{T}(ref T, T)"/>), the work of a part
+/// (<see cref="Interlocked.Add(ref long, long)"/>) and the size that a walk counted; a lost count
+/// changes when the index is built, never a result.
 /// </para>
 /// </remarks>
 public sealed partial class XdmDocumentStore : IXdmDocumentOrder, IXdmStoreMarksOrder
 {
+    // Work units, measured: a node of a walk; a step to a parent; an entry that a scan of a list
+    // examined (a vectorized span scan), and one that the scan of another list type examined.
+    private const long WalkedNode = 100, ParentStep = 15, SpanEntry = 1, LoopEntry = 6;
+
     // The trees whose order an update changed, by tree ordinal. Null until an update changes one.
     private Dictionary<ulong, ChangedTrees>? _changedTrees;
 
-    // The roots of subtrees that an update took out of a recorded tree, by id. They are no longer in
-    // the node table; their descendants are (the store keeps the descendants of a removed node), so
-    // this holds one node object for each such subtree.
+    // The roots of subtrees that an update took out of a recorded tree; not in the node table, as a rule.
     private Dictionary<NodeId, XdmNode>? _detached;
+
+    /// <summary>Tests only: 1 builds the index at the first comparison, 2 compares the paths only.</summary>
+    internal int OrderModeForTests { get; set; }
+
+    /// <summary>Tests only: the counted sizes of an ordinal's two parts, and if their indexes are built.</summary>
+    internal (long Live, long Detached, bool LiveBuilt, bool DetachedBuilt)? OrderStateForTests(ulong treeOrdinal)
+        => _changedTrees?.GetValueOrDefault(treeOrdinal) is { } t
+            ? (t.Live.Size, t.Detached.Size, t.Live.Order is not null, t.Detached.Order is not null) : null;
 
     private sealed class ChangedTrees
     {
-        public readonly HashSet<NodeId> Roots = [];
-
-        // The place of each node of the trees in the walk, by node id; null when it has not been
-        // computed since the last change. Built whole, then published.
-        public Dictionary<NodeId, (NodeId Root, int Position)>? Order;
+        public readonly Part Live = new();
+        public readonly Part Detached = new();
     }
+
+    private sealed class Part
+    {
+        // Only roots that are tops: a root that a list puts under a node is removed.
+        public readonly HashSet<NodeId> Roots = [];
+        // The keys of the part's placed nodes, from a walk; null until built after the last change.
+        public Dictionary<NodeId, (NodeId Root, int Position)>? Order;
+        // The placed nodes (counted when they join and when they leave; exact after a walk), and the
+        // work of the comparisons since the last change.
+        public long Size;
+        public long Work;
+    }
+
+    // ---- Reads (several threads at once, while the store is not changed) ----
 
     bool IXdmDocumentOrder.TryCompareDocumentOrder(XdmNode a, XdmNode b, out int result)
     {
         result = 0;
         if (_changedTrees is not { } changed || !changed.TryGetValue(a.TreeOrdinal, out var trees))
             return false;
-        var order = Volatile.Read(ref trees.Order) ?? ComputeOrder(trees);
-        var (rootA, positionA) = OrderKey(order, a);
-        var (rootB, positionB) = OrderKey(order, b);
-        result = rootA != rootB ? rootA.CompareTo(rootB) : positionA.CompareTo(positionB);
+        var x = Locate(a, trees);
+        var y = Locate(b, trees);
+        result = x.Major != y.Major ? x.Major.CompareTo(y.Major)
+            : x.Part is null || y.Part is null ? (x.Part is null ? 0 : 1) - (y.Part is null ? 0 : 1)
+            : x.Position >= 0 && y.Position >= 0 ? x.Position.CompareTo(y.Position)
+            // One key from the index and one from the path: another thread built the index between them.
+            : ComparePaths(x.Node ?? Stored(a.Id)!, y.Node ?? Stored(b.Id)!, x.Part);
         return true;
     }
 
-    private static (ulong Root, long Position) OrderKey(Dictionary<NodeId, (NodeId Root, int Position)> order, XdmNode node)
-        => order.TryGetValue(node.Id, out var at) ? (at.Root.Value, at.Position + 1L) : (node.Id.Value, 0L);
-
-    private Dictionary<NodeId, (NodeId Root, int Position)> ComputeOrder(ChangedTrees trees)
+    // Major is the root's id for a placed node (Part not null), else the node's id. Position is the
+    // place in the walk, or -1 when the part's index is not built; Node is then the stored node.
+    private (ulong Major, long Position, XdmNode? Node, Part? Part) Locate(XdmNode node, ChangedTrees trees)
     {
-        var order = new Dictionary<NodeId, (NodeId Root, int Position)>();
-        var pending = new Stack<XdmNode>();
-        foreach (var recorded in trees.Roots)
+        (ulong, long, XdmNode?, Part?) notPlaced = (node.Id.Value, -1, null, null);
+        if (!node.AsksStoreForOrder)
+            return notPlaced;
+        var live = Index(trees.Live);
+        if (live is not null && live.TryGetValue(node.Id, out var at))
+            return (at.Root.Value, at.Position, null, trees.Live);
+        var detached = trees.Detached.Roots.Count > 0 ? Index(trees.Detached) : null;
+        if (detached is not null && detached.TryGetValue(node.Id, out at))
+            return (at.Root.Value, at.Position, null, trees.Detached);
+        if (live is not null && (detached is not null || trees.Detached.Roots.Count == 0))
+            return notPlaced;
+        // The path of the stored node. Its work counts for a part whose index is not built.
+        if (Stored(node.Id) is not { } stored)
+            return notPlaced;
+        long work = 0;
+        var placed = PathToTop(stored, out var root, ref work);
+        var charged = live is null ? trees.Live : trees.Detached;
+        Interlocked.Add(ref charged.Work, work);
+        var part = !placed ? null : trees.Live.Roots.Contains(root) ? trees.Live : trees.Detached.Roots.Contains(root) ? trees.Detached : null;
+        return part is null ? notPlaced : (root.Value, -1, stored, part);
+    }
+
+    // The part's index: built once the comparisons since the part's last change did the work of a walk.
+    private Dictionary<NodeId, (NodeId Root, int Position)>? Index(Part part)
+    {
+        if (OrderModeForTests == 2)
+            return null;
+        if (Volatile.Read(ref part.Order) is { } order)
+            return order;
+        if (OrderModeForTests == 0 && Interlocked.Read(ref part.Work) < Interlocked.Read(ref part.Size) * WalkedNode)
+            return null;
+        order = [];
+        foreach (var root in part.Roots)
         {
-            // A recorded root that a later change put under another node is walked from its root.
-            var root = RootOf(recorded);
-            if (order.ContainsKey(root) || NodeOrDetached(root) is not { } rootNode)
+            long ignored = 0;
+            if (Stored(root) is not { } rootNode || !PathToTop(rootNode, out var top, ref ignored) || top != root)
                 continue;
             var position = 0;
-            pending.Push(rootNode);
-            while (pending.Count > 0)
-            {
-                var node = pending.Pop();
-                if (!order.TryAdd(node.Id, (root, position++)))
-                    continue;
-                IReadOnlyList<NodeId> children;
-                switch (node)
-                {
-                    case XdmElement element:
-                        foreach (var attribute in element.Attributes)
-                        {
-                            if (_nodes.ContainsKey(attribute))
-                                order.TryAdd(attribute, (root, position++));
-                        }
-                        children = element.Children;
-                        break;
-                    case XdmDocument document:
-                        children = document.Children;
-                        break;
-                    default:
-                        continue;
-                }
-                for (var i = children.Count - 1; i >= 0; i--)
-                {
-                    if (_nodes.GetValueOrDefault(children[i]) is { } child)
-                        pending.Push(child);
-                }
-            }
+            Visit(rootNode, node => order.TryAdd(node.Id, (root, position++)));
         }
-        Volatile.Write(ref trees.Order, order);
+        Interlocked.Exchange(ref part.Size, order.Count);
+        Volatile.Write(ref part.Order, order);
         return order;
     }
 
-    // The root of the tree that holds the node: the last ancestor this store holds, or the root of
-    // a subtree that an update took out of its tree.
-    private NodeId RootOf(NodeId id)
+    // Two placed nodes of one root: the first step where their paths differ decides; an ancestor first.
+    private int ComparePaths(XdmNode a, XdmNode b, Part part)
     {
-        var root = id;
-        var node = _nodes.GetValueOrDefault(id);
-        while (node?.Parent is { } parent && parent != NodeId.None)
+        if (a.Id == b.Id)
+            return 0;
+        int depthA = Depth(a), depthB = Depth(b), result;
+        long work = (depthA + depthB) * ParentStep;
+        XdmNode x = a, y = b;
+        for (var d = depthA; d > depthB; d--)
+            x = Up(x)!;
+        for (var d = depthB; d > depthA; d--)
+            y = Up(y)!;
+        if (x.Id == y.Id)
+            result = depthA > depthB ? 1 : -1;
+        else
         {
-            if (_nodes.TryGetValue(parent, out var above))
+            while (Up(x)!.Id != Up(y)!.Id)
             {
-                root = parent;
-                node = above;
-                continue;
+                x = Up(x)!;
+                y = Up(y)!;
             }
-            if (_detached?.ContainsKey(parent) == true)
-                root = parent;
-            break;
+            var parent = Up(x)!;
+            result = IndexIn(parent, x, ref work).CompareTo(IndexIn(parent, y, ref work));
         }
-        return root;
+        Interlocked.Add(ref part.Work, work);
+        return result;
+
+        int Depth(XdmNode node)
+        {
+            var depth = 0;
+            for (var n = Up(node); n is not null; n = Up(n))
+                depth++;
+            return depth;
+        }
     }
 
-    private XdmNode? NodeOrDetached(NodeId id) => _nodes.GetValueOrDefault(id) ?? _detached?.GetValueOrDefault(id);
+    // ---- The rule of placed nodes, the same in both ways ----
 
-    /// <summary>
-    /// Records that the order of the tree that holds <paramref name="node"/> is not the order of its
-    /// ids: an update put a node into it. A copy modify expression calls it for each copy it changed
-    /// once the copies are in this store.
-    /// </summary>
-    /// <returns><c>true</c> when the tree was not recorded before: its nodes are now marked.</returns>
-    internal bool TreeOrderChanged(XdmNode node)
+    // The walk of a subtree through consistent links (a node, its attributes, its children). visit says
+    // whether the node is new; the walk does not go below a node that is not new. Returns the visits.
+    private long Visit(XdmNode subtree, Func<XdmNode, bool> visit)
     {
-        var root = RootOf(node.Id);
-        var rootNode = NodeOrDetached(root) ?? node;
-        _changedTrees ??= [];
-        if (!_changedTrees.TryGetValue(rootNode.TreeOrdinal, out var trees))
-            _changedTrees[rootNode.TreeOrdinal] = trees = new ChangedTrees();
-        trees.Order = null;
-        if (!trees.Roots.Add(root))
-            return false;
-        // Before the record can be used: the store is asked only for marked nodes.
-        Mark(rootNode);
-        return true;
-    }
-
-    // Marks the node, its attributes and its descendants: CompareDocumentOrder asks this store
-    // for their order.
-    private void Mark(XdmNode subtree)
-    {
+        long count = 0, limit = _nodes.Count + (_detached?.Count ?? 0) + 1;
         var pending = new Stack<XdmNode>();
         pending.Push(subtree);
-        while (pending.Count > 0)
+        while (pending.Count > 0 && count <= limit)
         {
             var node = pending.Pop();
-            node.AskStoreForOrder();
+            if (!visit(node))
+                continue;
+            count++;
             IReadOnlyList<NodeId> children;
             switch (node)
             {
                 case XdmElement element:
-                    foreach (var attribute in element.Attributes)
-                        _nodes.GetValueOrDefault(attribute)?.AskStoreForOrder();
+                    foreach (var id in element.Attributes)
+                    {
+                        if (Listed(id, node) is XdmAttribute attribute && visit(attribute))
+                            count++;
+                    }
                     children = element.Children;
                     break;
                 case XdmDocument document:
@@ -191,46 +217,176 @@ public sealed partial class XdmDocumentStore : IXdmDocumentOrder, IXdmStoreMarks
                 default:
                     continue;
             }
-            foreach (var id in children)
+            for (var i = children.Count - 1; i >= 0; i--)
             {
-                if (_nodes.GetValueOrDefault(id) is { } child)
+                if (Listed(children[i], node) is { } child and not XdmAttribute)
                     pending.Push(child);
             }
         }
+        return count;
     }
 
-    // A node an update put under a parent: it joins the parent's tree, whose order is then not the
-    // order of its ids, and it is marked.
+    // A listed node that a walk visits: in the node table, its Parent the list's owner, and not the root
+    // of a subtree that an update took out.
+    private XdmNode? Listed(NodeId id, XdmNode owner)
+        => _nodes.GetValueOrDefault(id) is { } node && node.Parent == owner.Id && _detached?.ContainsKey(id) != true ? node : null;
+
+    // The stored parent of a node, or null at a top: no parent, a parent not stored, or a taken-out root.
+    private XdmNode? Up(XdmNode node)
+        => node.Parent is { } parent && parent != NodeId.None && _detached?.ContainsKey(node.Id) != true ? Stored(parent) : null;
+
+    // Walks up to the top. False when a link is not consistent (the parent does not list the node) or
+    // the parents make a cycle: the node is then not placed.
+    private bool PathToTop(XdmNode node, out NodeId root, ref long work)
+    {
+        for (var steps = 0; Up(node) is { } up; steps++)
+        {
+            work += ParentStep;
+            if (steps > _nodes.Count || IndexIn(up, node, ref work) < 0)
+            {
+                root = default;
+                return false;
+            }
+            node = up;
+        }
+        root = node.Id;
+        return true;
+    }
+
+    // The place of a node in its parent's lists, attributes first; -1 when not listed.
+    private static long IndexIn(XdmNode parent, XdmNode node, ref long work)
+    {
+        if (node is XdmAttribute)
+            return parent is XdmElement e ? Find(e.Attributes, node.Id, ref work) : -1;
+        var children = parent switch { XdmElement e => e.Children, XdmDocument d => d.Children, _ => null };
+        var at = children is null ? -1 : Find(children, node.Id, ref work);
+        return at < 0 ? -1 : (1L << 32) + at;
+    }
+
+    // The first entry of id. The list types of this store's nodes are scanned as spans (vectorized).
+    private static int Find(IReadOnlyList<NodeId> list, NodeId id, ref long work)
+    {
+        var (at, entry) = list switch
+        {
+            List<NodeId> l => (CollectionsMarshal.AsSpan(l).IndexOf(id), SpanEntry),
+            ImmutableArray<NodeId> a => (a.AsSpan().IndexOf(id), SpanEntry),
+            NodeId[] a => (a.AsSpan().IndexOf(id), SpanEntry),
+            _ => (Loop(list, id), LoopEntry),
+        };
+        work += entry * (at < 0 ? list.Count : at + 1);
+        return at;
+
+        static int Loop(IReadOnlyList<NodeId> list, NodeId id)
+        {
+            for (var i = 0; i < list.Count; i++)
+            {
+                if (list[i] == id)
+                    return i;
+            }
+            return -1;
+        }
+    }
+
+    private XdmNode? Stored(NodeId id) => _nodes.GetValueOrDefault(id) ?? _detached?.GetValueOrDefault(id);
+
+    // The part whose recorded root a node's path leads to, or null when the node is not placed.
+    private Part? PartOf(XdmNode node)
+    {
+        long ignored = 0;
+        if (_changedTrees?.GetValueOrDefault(node.TreeOrdinal) is not { } trees || !PathToTop(node, out var root, ref ignored))
+            return null;
+        return trees.Live.Roots.Contains(root) ? trees.Live : trees.Detached.Roots.Contains(root) ? trees.Detached : null;
+    }
+
+    // ---- Updates (one thread, with no reads at the same time) ----
+
+    /// <summary>
+    /// Records that the order of the tree that holds <paramref name="node"/> is not the order of its
+    /// ids. A copy modify expression calls it for each copy, once the copies are in this store.
+    /// </summary>
+    internal void TreeOrderChanged(XdmNode node)
+    {
+        Record(Stored(node.Id) ?? node, out _);
+    }
+
+    // The part of the tree that holds a placed node, recorded when it was not; its order is forgotten.
+    private Part? Record(XdmNode node, out bool recorded)
+    {
+        recorded = false;
+        long ignored = 0;
+        if (!PathToTop(node, out var root, ref ignored) || Stored(root) is not { } rootNode)
+            return null;
+        _changedTrees ??= [];
+        if (!_changedTrees.TryGetValue(rootNode.TreeOrdinal, out var trees))
+            _changedTrees[rootNode.TreeOrdinal] = trees = new ChangedTrees();
+        var part = trees.Detached.Roots.Contains(root) ? trees.Detached : trees.Live;
+        Forget(part);
+        if (part.Roots.Add(root))
+        {
+            recorded = true;
+            part.Size += Mark(rootNode);
+        }
+        return part;
+    }
+
+    // Marks a subtree's nodes, so that CompareDocumentOrder asks this store for them; returns their number.
+    private long Mark(XdmNode subtree) => Visit(subtree, static node => { node.AskStoreForOrder(); return true; });
+
+    // A node an update put under a parent: it joins the parent's tree, which is recorded, and is marked.
     private void Placed(NodeId child, NodeId parent)
     {
+        if (_nodes.GetValueOrDefault(child) is { AsksStoreForOrder: true } existing
+            && _changedTrees?.GetValueOrDefault(existing.TreeOrdinal) is { } old)
+        {
+            // A marked node may be placed already (a host's list): its old keys are not used again, and a
+            // root that a list puts under a node is a root no more.
+                Forget(old.Live);
+            Forget(old.Detached);
+            if (old.Live.Roots.Contains(child) || old.Detached.Roots.Contains(child))
+            {
+                var was = old.Live.Roots.Remove(child) ? old.Live : old.Detached;
+                old.Detached.Roots.Remove(child);
+                _detached?.Remove(child);
+                was.Size = Math.Max(0, was.Size - Visit(existing, static _ => true));
+            }
+        }
         JoinTree(child, parent);
-        if (_nodes.GetValueOrDefault(parent) is { } parentNode && !TreeOrderChanged(parentNode)
-            && _nodes.GetValueOrDefault(child) is { } childNode)
-            Mark(childNode);
+        if (_nodes.GetValueOrDefault(child) is not { } childNode || _nodes.GetValueOrDefault(parent) is not { } parentNode)
+            return;
+        var part = Record(parentNode, out var recorded);
+        var count = Mark(childNode);
+        if (part is not null && !recorded)
+            part.Size += count;
     }
 
-    // Called before the store removes a node from its node table (delete, replace node, replace
-    // value of an element). Its subtree stays in the store. When the node was in a recorded tree,
-    // the subtree may not be in the order of its ids: it is recorded as a tree of its own, and its
-    // nodes keep their marks.
+    // Called before a node leaves its parent's list or the node table (delete, replace node, replace
+    // value of an element, replace attribute, the merge of text nodes). When it was placed, its subtree
+    // leaves the part; an element or document is then the root of a taken-out subtree,
+    // which keeps its order for a host that holds it.
     private void Detach(NodeId id)
     {
-        if (_changedTrees is not { } changed || _nodes.GetValueOrDefault(id) is not { } node || node is not (XdmElement or XdmDocument)
-            || !changed.TryGetValue(node.TreeOrdinal, out var trees) || !trees.Roots.Contains(RootOf(id)))
+        if (_changedTrees is null || _nodes.GetValueOrDefault(id) is not { } node || _detached?.ContainsKey(id) == true
+            || PartOf(node) is not { } part)
             return;
+        foreach (var changed in _changedTrees.Values)
+        {
+            Forget(changed.Live);
+            Forget(changed.Detached);
+        }
+        var count = Visit(node, static _ => true);
+        part.Size = Math.Max(0, part.Size - count);
+        if (node is not (XdmElement or XdmDocument))
+            return;
+        var detached = _changedTrees[node.TreeOrdinal].Detached;
         (_detached ??= [])[id] = node;
-        trees.Roots.Add(id);
-        trees.Order = null;
+        detached.Roots.Add(id);
+        detached.Size += count;
     }
 
-    // A change of the store's trees (a node removed, or the children or attributes of one changed):
-    // an order computed before it is not used again.
-    private void ForgetOrder()
+    private static void Forget(Part part)
     {
-        if (_changedTrees is null)
-            return;
-        foreach (var trees in _changedTrees.Values)
-            trees.Order = null;
+        part.Order = null;
+        part.Work = 0;
     }
 
     /// <summary>
