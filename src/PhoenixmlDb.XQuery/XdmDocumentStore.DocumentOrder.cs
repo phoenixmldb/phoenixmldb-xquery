@@ -362,17 +362,13 @@ public sealed partial class XdmDocumentStore : IXdmDocumentOrder, IXdmStoreMarks
     // Called before a node leaves its parent's list or the node table (delete, replace node, replace
     // value of an element, replace attribute, the merge of text nodes). When it was placed, its subtree
     // leaves the part; an element or document is then the root of a taken-out subtree,
-    // which keeps its order for a host that holds it.
+    // which keeps its order for a host that holds it. Only the parts of the node's ordinal are forgotten.
     private void Detach(NodeId id)
     {
         if (_changedTrees is null || _nodes.GetValueOrDefault(id) is not { } node || _detached?.ContainsKey(id) == true
             || PartOf(node) is not { } part)
             return;
-        foreach (var changed in _changedTrees.Values)
-        {
-            Forget(changed.Live);
-            Forget(changed.Detached);
-        }
+        Forget(part);
         var count = Visit(node, static _ => true);
         part.Size = Math.Max(0, part.Size - count);
         if (node is not (XdmElement or XdmDocument))
@@ -381,6 +377,7 @@ public sealed partial class XdmDocumentStore : IXdmDocumentOrder, IXdmStoreMarks
         (_detached ??= [])[id] = node;
         detached.Roots.Add(id);
         detached.Size += count;
+        Forget(detached);
     }
 
     private static void Forget(Part part)

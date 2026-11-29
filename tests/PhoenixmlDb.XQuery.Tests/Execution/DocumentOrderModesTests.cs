@@ -228,6 +228,35 @@ public class DocumentOrderModesTests
         }
     }
 
+    // A removal forgets only the order of its own tree ordinal: the index of another changed document
+    // is used again, and both orders are the order of the lists.
+    [Fact]
+    public async Task A_removal_forgets_only_the_order_of_its_tree_ordinal()
+    {
+        var one = _store.LoadFromString("<r><a/><b/><c/></r>", "urn:one");
+        var two = _store.LoadFromString("<r><a/><b/><c/></r>", "urn:two");
+        var roots = new List<XdmNode>();
+        foreach (var document in new[] { one, two })
+        {
+            await RunAsync("insert node <x/> as first into $d/r", ("d", document));
+            roots.Add(_store.GetNode(document.Id)!);
+        }
+        var nodes = Reference(roots).Keys.Select(id => _store.GetNode(id)!).ToList();
+        ShouldAgree(nodes, roots, "before the removal");
+        _store.OrderModeForTests = 1;
+        XdmNode.CompareDocumentOrder(nodes[^1], nodes[^2]);
+        XdmNode.CompareDocumentOrder(nodes[0], nodes[1]);
+        _store.OrderModeForTests = 0;
+        _store.OrderStateForTests(one.TreeOrdinal)!.Value.LiveBuilt.Should().BeTrue();
+        _store.OrderStateForTests(two.TreeOrdinal)!.Value.LiveBuilt.Should().BeTrue();
+
+        await RunAsync("delete node $d/r/b", ("d", _store.GetNode(one.Id)));
+        _store.OrderStateForTests(one.TreeOrdinal)!.Value.LiveBuilt.Should().BeFalse("the removal changed this tree");
+        _store.OrderStateForTests(two.TreeOrdinal)!.Value.LiveBuilt.Should().BeTrue("the removal did not change this tree");
+        roots = [_store.GetNode(one.Id)!, _store.GetNode(two.Id)!];
+        ShouldAgree(Reference(roots).Keys.Select(id => _store.GetNode(id)!).Concat(nodes).Distinct().ToList(), roots, "after the removal");
+    }
+
     // A host's list puts a recorded root under a node of another recorded tree, between two nodes the
     // same update places under that node: the root is a root no more, and the later node is placed.
     [Fact]
