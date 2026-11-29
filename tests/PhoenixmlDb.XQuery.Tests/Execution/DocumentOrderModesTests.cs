@@ -450,4 +450,31 @@ public class DocumentOrderModesTests
         ShouldAgree(children.Prepend(root).ToList(), roots, "after the new object");
         XdmNode.CompareDocumentOrder(children[0], children[1]).Should().BePositive("a is now after b");
     }
+
+    // A copy modify expression whose query store is a host's wrapper around an XdmDocumentStore: the
+    // copies are in the wrapped store, which orders the changed copy.
+    [Fact]
+    public async Task A_copy_in_a_store_that_a_host_wraps_has_the_order_of_its_lists()
+    {
+        var engine = new QueryEngine(nodeProvider: new Wrapper(_store), documentResolver: new Wrapper(_store));
+        var compiled = engine.Compile("string-join((copy $d := <r><h>70</h><h>20</h></r> modify insert node <h>15</h> after $d/h[1] return $d//h) ! string(), ',')");
+        compiled.Success.Should().BeTrue();
+        var items = new List<object?>();
+        await foreach (var item in engine.ExecuteAsync(compiled.ExecutionPlan!))
+            items.Add(item);
+        items.Single().Should().Be("70,15,20");
+    }
+
+    private sealed class Wrapper(XdmDocumentStore inner) : INodeProvider, INodeBuilder, IDocumentResolver
+    {
+        public XdmNode? GetNode(NodeId id) => inner.GetNode(id);
+        public NodeId AllocateId() => ((INodeBuilder)inner).AllocateId();
+        public void RegisterNode(XdmNode node) => ((INodeBuilder)inner).RegisterNode(node);
+        public NamespaceId InternNamespace(string uri) => ((INodeBuilder)inner).InternNamespace(uri);
+        public string? GetNamespaceUri(NamespaceId id) => ((INodeStore)inner).GetNamespaceUri(id);
+        public IEnumerable<XdmAttribute> GetAttributes(XdmElement element) => ((INodeStore)inner).GetAttributes(element);
+        public XdmDocument? ResolveDocument(string uri) => inner.ResolveDocument(uri);
+        public bool IsDocumentAvailable(string uri) => inner.IsDocumentAvailable(uri);
+        public IEnumerable<XdmNode> ResolveCollection(string? uri) => inner.ResolveCollection(uri);
+    }
 }

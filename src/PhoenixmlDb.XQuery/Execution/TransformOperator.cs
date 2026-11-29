@@ -136,12 +136,13 @@ public sealed class TransformOperator : PhysicalOperator
             // The nodes the modify clause put into a copy have ids higher than the copy's own,
             // wherever they are, and document order compared ids: after `insert node <h>15</h>
             // after $c/h[1]`, `$c//h` gave the new node last. The query's store, which now holds the
-            // copies, orders a changed copy by a walk of its children (IXdmDocumentOrder).
-            if (appliedUpdates && context.NodeStore is XdmDocumentStore documents)
+            // copies, orders a changed copy by its children lists (IXdmDocumentOrder). A copy names
+            // that store also when the query's store passes the copies on to it.
+            if (appliedUpdates)
             {
                 foreach (var (_, id) in copies)
                 {
-                    if (documents.GetNode(id) is { } copy)
+                    if (store.GetNode(id) is { Store: XdmDocumentStore documents } copy)
                         documents.TreeOrderChanged(copy);
                 }
             }
