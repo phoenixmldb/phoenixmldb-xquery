@@ -45,6 +45,7 @@ public sealed partial class XdmDocumentStore : IUpdatableNodeStore, IAttributeUp
 
     void IUpdatableNodeStore.RemoveNode(NodeId id)
     {
+        Detach(id);
         _nodes.Remove(id);
         ForgetOrder();
     }
@@ -76,15 +77,6 @@ public sealed partial class XdmDocumentStore : IUpdatableNodeStore, IAttributeUp
         ChildrenChanged(parent);
     }
 
-    // A node an update put under a parent: it joins the parent's tree, whose order is then not the
-    // order of its ids (XdmDocumentStore.DocumentOrder.cs).
-    private void Placed(NodeId child, NodeId parent)
-    {
-        JoinTree(child, parent);
-        if (_nodes.GetValueOrDefault(parent) is { } parentNode)
-            TreeOrderChanged(parentNode);
-    }
-
     IReadOnlyList<NodeId> IUpdatableNodeStore.GetChildren(NodeId parent) => _nodes.GetValueOrDefault(parent) switch
     {
         XdmElement e => e.Children,
@@ -101,7 +93,10 @@ public sealed partial class XdmDocumentStore : IUpdatableNodeStore, IAttributeUp
                 if (OwnChildren(node) is not { } children)
                     return;
                 foreach (var child in children)
+                {
+                    Detach(child);
                     _nodes.Remove(child);
+                }
                 children.Clear();
                 ForgetOrder();
                 if (value.Length > 0)

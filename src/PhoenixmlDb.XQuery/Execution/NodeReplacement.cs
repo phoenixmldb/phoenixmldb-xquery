@@ -114,6 +114,12 @@ internal static class NodeReplacement
         to.CopySourceBaseUri = from.CopySourceBaseUri;
         if (from.Store is { } store)
             to.AttachStore(store);
+        // Both objects are marked to ask their store for their document order: a host can keep the
+        // old one, and the store orders both by their id once their tree is recorded
+        // (XdmDocumentStore.DocumentOrder.cs). A mark on a node whose tree is not recorded costs a
+        // call that the store answers with false.
+        from.AskStoreForOrder();
+        to.AskStoreForOrder();
         // The string value of an element or document node is computed when it is loaded or first
         // read, and kept. The replacement has the same one: where its children change, the store
         // computes it again when the list is applied (XdmDocumentStore's UpdatesApplied). Without
