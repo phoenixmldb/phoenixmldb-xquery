@@ -214,6 +214,10 @@ public sealed partial class XdmDocumentStore : IXdmDocumentOrder, IXdmStoreMarks
 
     // The walk of a subtree through consistent links (a node, its attributes, its children). visit says
     // whether the node is new; the walk does not go below a node that is not new. Returns the visits.
+    // A list that holds a node more than once: the index walk keeps the first entry, but a counting walk
+    // (visit always true) counts the node and its subtree once for each entry, so a counted size can be
+    // larger than the placed nodes. The limit: each walk stops after as many visits as there are stored
+    // nodes and taken-out roots, and the next index build sets the exact size.
     private long Visit(XdmNode subtree, Func<XdmNode, bool> visit)
     {
         long count = 0, limit = _nodes.Count + (_detached?.Count ?? 0) + 1;
