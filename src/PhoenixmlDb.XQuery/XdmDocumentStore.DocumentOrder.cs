@@ -140,7 +140,13 @@ public sealed partial class XdmDocumentStore : IXdmDocumentOrder, IXdmStoreMarks
             return order;
         if (OrderModeForTests == 0 && Interlocked.Read(ref part.Work) < Interlocked.Read(ref part.Size) * WalkedNode)
             return null;
-        order = [];
+        return Build(part);
+    }
+
+    // The walk of a part's roots, in its own method: a lambda in Index made its closure at each call.
+    private Dictionary<NodeId, (NodeId Root, int Position)> Build(Part part)
+    {
+        var order = new Dictionary<NodeId, (NodeId Root, int Position)>();
         foreach (var root in part.Roots)
         {
             long ignored = 0;
