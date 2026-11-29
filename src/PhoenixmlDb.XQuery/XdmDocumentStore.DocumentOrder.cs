@@ -57,6 +57,10 @@ public sealed partial class XdmDocumentStore : IXdmDocumentOrder, IXdmStoreMarks
     // The roots of subtrees that an update took out of a recorded tree; not in the node table, as a rule.
     private Dictionary<NodeId, XdmNode>? _detached;
 
+    // The part found for the parent of the last placed node: used again only for the next placed node of
+    // the same parent, with no other change between them.
+    private (NodeId Parent, Part? Part) _lastPlaced;
+
     /// <summary>Tests only: 1 builds the index at the first comparison, 2 compares the paths only.</summary>
     internal int OrderModeForTests { get; set; }
 
@@ -306,6 +310,7 @@ public sealed partial class XdmDocumentStore : IXdmDocumentOrder, IXdmStoreMarks
     /// </summary>
     internal void TreeOrderChanged(XdmNode node)
     {
+        _lastPlaced = default;
         Record(Stored(node.Id) ?? node, out _);
     }
 
@@ -340,7 +345,8 @@ public sealed partial class XdmDocumentStore : IXdmDocumentOrder, IXdmStoreMarks
         {
             // A marked node may be placed already (a host's list): its old keys are not used again, and a
             // root that a list puts under a node is a root no more.
-                Forget(old.Live);
+            _lastPlaced = default;
+            Forget(old.Live);
             Forget(old.Detached);
             if (old.Live.Roots.Contains(child) || old.Detached.Roots.Contains(child))
             {
@@ -353,7 +359,12 @@ public sealed partial class XdmDocumentStore : IXdmDocumentOrder, IXdmStoreMarks
         JoinTree(child, parent);
         if (_nodes.GetValueOrDefault(child) is not { } childNode || _nodes.GetValueOrDefault(parent) is not { } parentNode)
             return;
-        var part = Record(parentNode, out var recorded);
+        Part? part;
+        var recorded = false;
+        if (_lastPlaced.Parent == parent && _lastPlaced.Part is { } same)
+            Forget(part = same);
+        else
+            _lastPlaced = (parent, part = Record(parentNode, out recorded));
         var count = Mark(childNode);
         if (part is not null && !recorded)
             part.Size += count;
@@ -365,6 +376,7 @@ public sealed partial class XdmDocumentStore : IXdmDocumentOrder, IXdmStoreMarks
     // which keeps its order for a host that holds it. Only the parts of the node's ordinal are forgotten.
     private void Detach(NodeId id)
     {
+        _lastPlaced = default;
         if (_changedTrees is null || _nodes.GetValueOrDefault(id) is not { } node || _detached?.ContainsKey(id) == true
             || PartOf(node) is not { } part)
             return;
