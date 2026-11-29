@@ -1,4 +1,5 @@
 using AwesomeAssertions;
+using PhoenixmlDb.Core;
 using PhoenixmlDb.Xdm.Nodes;
 using PhoenixmlDb.XQuery.Execution;
 using Xunit;
@@ -47,9 +48,28 @@ public class DocumentOrderMarksTests
     private static string Name(XdmNode node) => node switch
     {
         XdmElement e => e.LocalName,
+        XdmAttribute a => "@" + a.LocalName,
+        XdmNamespace n => "ns:" + n.Prefix,
         XdmDocument => "#document",
         _ => node.NodeKind.ToString(),
     };
+
+    // A namespace node as the engine makes one for the namespace axis (AxisNavigationOperator): a
+    // synthetic id, its element's tree ordinal, attached to its element's store, not registered.
+    private static XdmNamespace NamespaceNode(XdmElement element, string prefix, ulong index)
+    {
+        var node = new XdmNamespace
+        {
+            Id = new NodeId((1UL << 62) | ((element.Id.Value & 0x3FFF_FFFF_FFFFUL) << 8) | index),
+            TreeOrdinal = element.TreeOrdinal,
+            Document = element.Document,
+            Parent = element.Id,
+            Prefix = prefix,
+            Uri = "urn:" + prefix,
+        };
+        node.AttachStore(element.Store!);
+        return node;
+    }
 
     // Each pair is ordered one way, each triple agrees, and a sort from any start gives one list.
     private static List<XdmNode> ShouldBeOneTotalOrder(IReadOnlyList<XdmNode> nodes)
@@ -114,14 +134,15 @@ public class DocumentOrderMarksTests
     }
 
     // Constructed trees share one tree ordinal. After one of them changed, its nodes are marked;
-    // the nodes of the other are not, and are compared by id with each other.
+    // the nodes of the other are not, and are compared by id with each other. Namespace nodes are
+    // attached to their element's store, which does not hold them: unmarked, ordered by their id.
     [Fact]
     public async Task Nodes_of_a_changed_and_an_unchanged_constructed_tree_are_in_one_order()
     {
         var trees = (await RunAsync("(<t><a/><b/></t>, <u><v/><w/></u>)")).Cast<XdmNode>().ToList();
         trees[0].TreeOrdinal.Should().Be(trees[1].TreeOrdinal, "constructed trees share one tree ordinal");
         var a = await NodeAsync("$t/a", ("t", trees[0]));
-        await RunAsync("insert node <x1/> before $a/../b", ("a", a));
+        await RunAsync("insert node <x1 k='1'/> before $a/../b", ("a", a));
         // A second update of the tree, which is already recorded: the new node is marked too.
         await RunAsync("insert node <x2/> after $a", ("a", a));
         // A node of the changed tree replaced after its tree was recorded.
@@ -133,8 +154,63 @@ public class DocumentOrderMarksTests
             .Should().Be("x2 x1 v w");
         (await TextAsync("($u/v << $a/../x2, $a/../x1 << $u/v)", ("a", a), ("u", trees[1]))).Should().Be("false true");
 
-        var nodes = (await RunAsync("($a/.., $u)/descendant-or-self::*", ("a", a), ("u", trees[1]))).Cast<XdmNode>().ToList();
-        ShouldBeOneTotalOrder([.. nodes, trees[0]]).Select(Name).Should().Equal("t", "t", "a", "x2", "x1", "b", "u", "v", "w");
+        var nodes = (await RunAsync("($a/.., $u)/descendant-or-self::*/(., @*)", ("a", a), ("u", trees[1]))).Cast<XdmNode>().ToList();
+        var v = (XdmElement)nodes.Single(n => Name(n) == "v");
+        var namespaces = new XdmNode[] { NamespaceNode((XdmElement)a, "p", 0), NamespaceNode((XdmElement)a, "q", 1), NamespaceNode(v, "r", 0) };
+        var sorted = ShouldBeOneTotalOrder([.. nodes, trees[0], .. namespaces]);
+        sorted.Select(Name).Where(n => !n.StartsWith("ns:", StringComparison.Ordinal))
+            .Should().Equal("t", "t", "a", "x2", "x1", "@k", "b", "u", "v", "w");
+    }
+
+    // A change deep in a tree, then a change higher up in the same tree: the tree is ordered as
+    // one tree, from its root, both times.
+    [Fact]
+    public async Task A_deep_change_and_then_a_change_above_it_keep_one_order_of_the_tree()
+    {
+        _store.LoadFromString("<r><s><a><b/></a><c/></s><t/></r>", "urn:test:d");
+        await RunAsync("insert node <x/> into doc('urn:test:d')/r/s/a/b");
+        await RunAsync("insert node <y/> after doc('urn:test:d')/r/s");
+
+        (await TextAsync("string-join(doc('urn:test:d')//* ! name(), ' ')")).Should().Be("r s a b x c y t");
+        (await TextAsync("string-join((doc('urn:test:d')//t | doc('urn:test:d')//c | doc('urn:test:d')//x) ! name(), ' ')"))
+            .Should().Be("x c t");
+        ShouldBeOneTotalOrder((await RunAsync("doc('urn:test:d')/descendant-or-self::node()")).Cast<XdmNode>().ToList())
+            .Select(Name).Should().Equal("#document", "r", "s", "a", "b", "x", "c", "y", "t");
+    }
+
+    // A node that is not an element, taken out of a changed tree, has one place until its tree
+    // changes again and after it: an order computed before the removal is not used.
+    [Fact]
+    public async Task A_removed_text_node_has_the_same_place_before_and_after_a_later_update()
+    {
+        _store.LoadFromString("<r><a>t</a><c/></r>", "urn:test:d");
+        await RunAsync("insert node <x/> as first into doc('urn:test:d')/r");
+        var text = await NodeAsync("doc('urn:test:d')/r/a/text()");
+        // A comparison before the removal, so that the store has an order of the tree then.
+        (await TextAsync("count(doc('urn:test:d')//node() | ())")).Should().Be("5");
+        await RunAsync("delete node doc('urn:test:d')/r/a/text()");
+
+        var before = await TextAsync("($t << doc('urn:test:d')/r/c, $t << doc('urn:test:d')/r/x)", ("t", text));
+        await RunAsync("insert node <y/> into doc('urn:test:d')/r/c");
+        var after = await TextAsync("($t << doc('urn:test:d')/r/c, $t << doc('urn:test:d')/r/x)", ("t", text));
+
+        after.Should().Be(before);
+    }
+
+    // The descendants of a node that a copy modify expression's modify clause deleted are put in the
+    // query's store with the copies, unreached by them (their parent is not there). They are
+    // unmarked and ordered by their id; the order with the copy's nodes is one total order.
+    [Fact]
+    public async Task Nodes_a_copy_modify_took_out_of_a_copy_are_in_one_order_with_it()
+    {
+        var copy = await NodeAsync("copy $c := <r><a><b/><b2/></a><z/></r> modify (insert node <x/> as first into $c, delete node $c/a) return $c");
+        var tree = (await RunAsync("$c/descendant-or-self::*", ("c", copy))).Cast<XdmNode>().ToList();
+        tree.Select(Name).Should().Equal("r", "x", "z");
+        var unreached = Enumerable.Range(0, 64).Select(i => _store.GetNode(new NodeId(copy.Id.Value + (ulong)i)))
+            .OfType<XdmElement>().Where(n => n.TreeOrdinal == copy.TreeOrdinal && !tree.Any(t => t.Id == n.Id)).ToList();
+        unreached.Select(Name).Should().Equal("b", "b2");
+
+        ShouldBeOneTotalOrder([.. tree, .. unreached]).Select(Name).Should().Equal("r", "x", "z", "b", "b2");
     }
 
     // The return clause of a copy modify expression compares the copies at once: the copies the
