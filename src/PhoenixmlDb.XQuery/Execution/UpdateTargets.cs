@@ -71,8 +71,7 @@ internal static class UpdateTargets
     /// <param name="content">The insertion or replacement sequence, flattened.</param>
     /// <param name="context">The context of the update expression.</param>
     /// <param name="expression">The expression, for the error messages.</param>
-    /// <param name="builder">The store the text nodes are made in: the copy modify overlay, the query's
-    /// store, or the target's store (a host may give the query no store that builds nodes). A text node
+    /// <param name="builder">The store the text nodes are made in (<see cref="ContentStore"/>). A text node
     /// with no store would have the id 0, and two of them one id.</param>
     internal static List<object?> AsElementContent(List<object?> content, QueryExecutionContext context, string expression, INodeBuilder? builder)
     {
@@ -147,6 +146,17 @@ internal static class UpdateTargets
             text = null;
         }
     }
+
+    /// <summary>
+    /// The store that the content of an insert or replace expression is made and copied in: the copy
+    /// modify overlay, or the query's store. A host may give the query no store that builds nodes: it
+    /// is then a new store for a target in an <see cref="XdmDocumentStore"/>, which copies a node of
+    /// another store when the update is applied, so nothing is made in that store before. A target in
+    /// another store keeps its own.
+    /// </summary>
+    internal static INodeBuilder? ContentStore(XdmNode target, QueryExecutionContext context)
+        => (INodeBuilder?)context.UpdateTargetStore ?? context.NodeStore as INodeBuilder
+            ?? (target.Store is XdmDocumentStore ? new XdmDocumentStore() : target.Store as INodeBuilder);
 
     internal static bool HasParent(XdmNode node) => node.Parent is { } parent && parent != NodeId.None;
 
