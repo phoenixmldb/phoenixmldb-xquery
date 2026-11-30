@@ -312,6 +312,10 @@ public sealed class FunctionCallOperator : PhysicalOperator
             // keep the two routes equal.
             if (type.ItemType == Ast.ItemType.AnyAtomicType)
                 continue;
+            // Numeric promotion (XPath 3.1 §3.1.5.2) also takes a value of a type derived from
+            // xs:integer, such as xs:short. The built-in converts the value itself.
+            if (type.ItemType == Ast.ItemType.Double && args[i] is Xdm.XsTypedInteger)
+                continue;
             TypeCastHelper.ValidateDynamicFunctionArg(args[i], type, function.Name.LocalName, i);
         }
     }
