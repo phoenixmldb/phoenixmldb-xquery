@@ -163,7 +163,7 @@ public sealed class FunctionCallOperator : PhysicalOperator
         }
 
         // From the record, not locals: each local used after an await is a field of this method's state machine.
-        ConvertArguments(function, resolved.Parameters, resolved.ItemTypeChecks, args, context);
+        ConvertArguments(function, resolved.Parameters, resolved.ItemTypeChecks, args, context, staticCall: true);
 
         if (TailCall(function, args) is { } tailCall)
         {
@@ -228,16 +228,18 @@ public sealed class FunctionCallOperator : PhysicalOperator
 
     /// <summary>
     /// The function conversion rules applied to collected arguments: XPath 1.0 backwards-compatible
-    /// conversions, or the cardinality check. Shared by the async and synchronous paths.
+    /// conversions, or the cardinality check. Shared by the async and synchronous paths. Only a
+    /// static call (<paramref name="staticCall"/>) has the 1.0 conversions: not a dynamic call, a
+    /// partial application or a call that a higher-order function makes (XPath 3.1 §3.1.5.2).
     /// </summary>
-    internal static void ConvertArguments(XQueryFunction function, IReadOnlyList<FunctionParameterDef>? parameters, Ast.XdmSequenceType?[]? itemTypeChecks, object?[] args, QueryExecutionContext context)
+    internal static void ConvertArguments(XQueryFunction function, IReadOnlyList<FunctionParameterDef>? parameters, Ast.XdmSequenceType?[]? itemTypeChecks, object?[] args, QueryExecutionContext context, bool staticCall)
     {
         CheckUpdatingAssertions(function, parameters, args);
         // XPath 1.0 backwards-compatible mode: the function conversion rules of XPath 2.0 §3.1.5.
         // For a single-item parameter only the FIRST item is passed. A string parameter then
         // receives fn:string() of it, and a numeric parameter fn:number() of it, so an empty
         // argument becomes "" or NaN and round('20.7') is 21.
-        if (context.BackwardsCompatible && parameters is { Count: > 0 })
+        if (staticCall && context.BackwardsCompatible && parameters is { Count: > 0 })
         {
             for (var bi = 0; bi < args.Length && bi < parameters.Count; bi++)
             {
@@ -612,7 +614,7 @@ public sealed class FunctionCallOperator : PhysicalOperator
             if (args[ai] is object?[] { Length: >= 65536 } big)
                 context.CheckMaterializationLimit(big.Length);
         }
-        ConvertArguments(function, resolved.Parameters, resolved.ItemTypeChecks, args, context);
+        ConvertArguments(function, resolved.Parameters, resolved.ItemTypeChecks, args, context, staticCall: true);
         if (TailCall(function, args) is { } tailCall)
             return tailCall;
         return ResultOf(Completed(function.InvokeAsync(args, context)));
