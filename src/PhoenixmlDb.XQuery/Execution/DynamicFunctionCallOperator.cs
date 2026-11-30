@@ -150,15 +150,16 @@ public sealed class DynamicFunctionCallOperator : PhysicalOperator
 
         // The function conversion rules (XPath 3.1 §3.1.5.2). A built-in, or a function registered under a
         // built-in's name and arity: the conversion of a static call of it (BuiltInArguments). Any other
-        // function: the item types and cardinalities of its declared parameters.
+        // function: the item types and cardinalities of its declared parameters. A partial application
+        // of a built-in converts all its arguments in its own call.
         IReadOnlyList<object?> callArgs = args;
-        if (BuiltInArguments.For(func, args.Count) is { } builtIn)
+        if (BuiltInArguments.ForDynamicCall(func, args.Count) is { } builtIn)
         {
             var converted = args.ToArray();
             builtIn.ConvertForDynamicCall(func, converted, context);
             callArgs = converted;
         }
-        else
+        else if (func is not PartiallyAppliedItem { ConvertsForBuiltIn: true })
         {
             var funcParams = func.Parameters;
             for (int i = 0; i < args.Count && i < funcParams.Count; i++)

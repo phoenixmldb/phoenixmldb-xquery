@@ -56,6 +56,20 @@ internal sealed class BuiltInArguments
         return s_cache.GetOrAdd((builtIn, arity, ownLoop), static key => new BuiltInArguments(ParametersFor(key.BuiltIn, key.Arity, key.OwnLoop)));
     }
 
+    /// <summary>
+    /// The conversion of a dynamic call of <paramref name="function"/>, or null. A partial
+    /// application has the name of its target and fewer arguments, so its name and arity can be
+    /// those of another built-in: <c>parse-json('{}', ?)</c> is not <c>parse-json#1</c>. It gets
+    /// null, also when function coercion wraps it: its own call converts for its target.
+    /// </summary>
+    internal static BuiltInArguments? ForDynamicCall(XQueryFunction? function, int arity)
+    {
+        var inner = function;
+        while (inner is InlineFunctionItem.CoercedFunctionItem coerced)
+            inner = coerced.Inner;
+        return inner is PartiallyAppliedItem ? null : For(function, arity);
+    }
+
     private static IReadOnlyList<FunctionParameterDef> ParametersFor(XQueryFunction builtIn, int arity, bool ownLoop)
     {
         var declared = builtIn.Parameters;

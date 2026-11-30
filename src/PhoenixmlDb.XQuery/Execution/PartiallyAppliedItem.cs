@@ -19,6 +19,8 @@ public sealed class PartiallyAppliedItem : XQueryFunction
     private readonly object?[] _fixedValues;
     private readonly bool[] _isPlaceholder;
     private readonly int _placeholderCount;
+    // This one, or for a partial application of a partial application, the innermost one.
+    private readonly PartiallyAppliedItem _innermost;
 
     public PartiallyAppliedItem(XQueryFunction targetFunc, object?[] fixedValues, bool[] isPlaceholder, int placeholderCount)
     {
@@ -26,7 +28,17 @@ public sealed class PartiallyAppliedItem : XQueryFunction
         _fixedValues = fixedValues;
         _isPlaceholder = isPlaceholder;
         _placeholderCount = placeholderCount;
+        _innermost = targetFunc is PartiallyAppliedItem inner ? inner._innermost : this;
     }
+
+    /// <summary>
+    /// Whether the innermost target is a built-in, or a function under a built-in's name and arity:
+    /// a call then converts all its arguments, so its caller does not check them first. Found at
+    /// each call. A placeholder of a declared function is resolved only in the call.
+    /// </summary>
+    internal bool ConvertsForBuiltIn
+        => _innermost._targetFunc is not Analysis.DeclaredFunctionPlaceholder
+           && BuiltInArguments.ForDynamicCall(_innermost._targetFunc, _innermost._fixedValues.Length) is not null;
 
     public override QName Name => _targetFunc.Name;
     // XQUF 3.0 §7.10: a partial application of an updating function returns an updating function.
@@ -79,12 +91,14 @@ public sealed class PartiallyAppliedItem : XQueryFunction
 
         // The function conversion rules (XPath 3.1 §3.1.5.2): for a built-in, or a function under a built-in's
         // name and arity, the conversion of a static call of it (BuiltInArguments); otherwise the item types
-        // and cardinalities of the declared parameters.
-        if (context is QueryExecutionContext query && BuiltInArguments.For(target, mergedArgs.Length) is { } builtIn)
+        // and cardinalities of the declared parameters. A target that is a partial application of a built-in
+        // converts them itself.
+        var query = context as QueryExecutionContext;
+        if (query is not null && BuiltInArguments.ForDynamicCall(target, mergedArgs.Length) is { } builtIn)
         {
             builtIn.ConvertForDynamicCall(target, mergedArgs, query);
         }
-        else
+        else if (query is null || target is not PartiallyAppliedItem { ConvertsForBuiltIn: true })
         {
             var targetParams = target.Parameters;
             for (int i = 0; i < mergedArgs.Length && i < targetParams.Count; i++)
