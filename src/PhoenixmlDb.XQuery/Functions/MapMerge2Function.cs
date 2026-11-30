@@ -31,6 +31,9 @@ public sealed class MapMerge2Function : XQueryFunction
                 duplicatesPolicy = dup.ToString()!;
         }
 
+        if (duplicatesPolicy == "combine")
+            return ValueTask.FromResult<object?>(Combine(arguments[0]));
+
         var result = MapHelper.NewMap();
 
         void MergeMaps(IDictionary<object, object?> dict)
@@ -46,42 +49,6 @@ public sealed class MapMerge2Function : XQueryFunction
                         case "use-any":
                             MapKeyHelper.RemoveByKey(result, key);
                             result[key] = value;
-                            break;
-                        case "combine":
-                            if (MapKeyHelper.TryGetValue(result, key, out var existing))
-                            {
-                                MapKeyHelper.RemoveByKey(result, key);
-                                // Combine into a sequence (object?[]), NOT a List<object?> (which is XDM array)
-                                if (existing is object?[] existingSeq)
-                                {
-                                    if (value is object?[] valSeq)
-                                    {
-                                        var combined = new object?[existingSeq.Length + valSeq.Length];
-                                        existingSeq.CopyTo(combined, 0);
-                                        valSeq.CopyTo(combined, existingSeq.Length);
-                                        result[key] = combined;
-                                    }
-                                    else
-                                    {
-                                        var combined = new object?[existingSeq.Length + 1];
-                                        existingSeq.CopyTo(combined, 0);
-                                        combined[existingSeq.Length] = value;
-                                        result[key] = combined;
-                                    }
-                                }
-                                else
-                                {
-                                    if (value is object?[] valSeq2)
-                                    {
-                                        var combined = new object?[1 + valSeq2.Length];
-                                        combined[0] = existing;
-                                        valSeq2.CopyTo(combined, 1);
-                                        result[key] = combined;
-                                    }
-                                    else
-                                        result[key] = new object?[] { existing, value };
-                                }
-                            }
                             break;
                         case "reject":
                             throw new XQueryRuntimeException("FOJS0003",
@@ -101,5 +68,81 @@ public sealed class MapMerge2Function : XQueryFunction
                     MergeMaps(dict);
 
         return ValueTask.FromResult<object?>(result);
+    }
+
+    /// <summary>
+    /// duplicates="combine": the values of a key are collected once and made one sequence at the
+    /// end. A key that comes again takes the later key object and moves to the later position, as
+    /// if its entry were removed and added again.
+    /// </summary>
+    private static OrderedXdmMap Combine(object? maps)
+    {
+        var entries = new Dictionary<object, CombinedEntry>(XdmMapKeyComparer.Instance);
+        // Every key read, in order. Each entry is written at its last position here: removing it
+        // from the result map at each duplicate would search the map's list of keys each time.
+        var occurrences = new List<CombinedEntry>();
+
+        if (maps is IDictionary<object, object?> singleMap)
+            Collect(singleMap);
+        else if (maps is IEnumerable<object?> sequence)
+            foreach (var map in sequence)
+                if (map is IDictionary<object, object?> dict)
+                    Collect(dict);
+
+        var result = MapHelper.NewMap();
+        for (var i = 0; i < occurrences.Count; i++)
+        {
+            var entry = occurrences[i];
+            if (entry.LastPosition == i)
+                result[entry.Key] = entry.Value;
+        }
+        return result;
+
+        void Collect(IDictionary<object, object?> map)
+        {
+            foreach (var (key, value) in map)
+            {
+                if (entries.TryGetValue(key, out var entry))
+                {
+                    entry.Key = key;
+                    entry.Append(value);
+                }
+                else
+                    entries[key] = entry = new CombinedEntry(key, value);
+                entry.LastPosition = occurrences.Count;
+                occurrences.Add(entry);
+            }
+        }
+    }
+
+    /// <summary>One key of a combined map and its values, in order.</summary>
+    private sealed class CombinedEntry(object key, object? value)
+    {
+        private List<object?>? _items;
+
+        public object Key { get; set; } = key;
+        public int LastPosition { get; set; }
+        public object? Value => _items is null
+            ? value
+            : _items.Count switch { 0 => null, 1 => _items[0], _ => _items.ToArray() };
+
+        /// <summary>Adds the items of a sequence, or one item. An array (a List) is one item.</summary>
+        public void Append(object? next)
+        {
+            if (_items is null)
+            {
+                _items = [];
+                AddItems(_items, value);
+            }
+            AddItems(_items, next);
+        }
+
+        private static void AddItems(List<object?> items, object? next)
+        {
+            if (next is object?[] sequence)
+                items.AddRange(sequence);
+            else if (next is not null)
+                items.Add(next);
+        }
     }
 }
