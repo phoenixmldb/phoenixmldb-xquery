@@ -438,6 +438,7 @@ public sealed class InlineFunctionItem : XQueryFunction
     {
         private readonly XQueryFunction _inner;
 
+        internal XQueryFunction Inner => _inner;
         internal override bool IsUpdating => _inner.IsUpdating;
         private readonly IReadOnlyList<FunctionParameterDef> _targetParams;
         private readonly XdmSequenceType _targetReturnType;

@@ -56,6 +56,20 @@ internal sealed class BuiltInArguments
         return s_cache.GetOrAdd((builtIn, arity, ownLoop), static key => new BuiltInArguments(ParametersFor(key.BuiltIn, key.Arity, key.OwnLoop)));
     }
 
+    /// <summary>
+    /// The conversion of a dynamic call of <paramref name="function"/>, or null. A partial
+    /// application has the name of its target and fewer arguments, so its name and arity can be
+    /// those of another built-in: <c>parse-json('{}', ?)</c> is not <c>parse-json#1</c>. It gets
+    /// null, also when function coercion wraps it: its own call converts for its target.
+    /// </summary>
+    internal static BuiltInArguments? ForDynamicCall(XQueryFunction? function, int arity)
+    {
+        var inner = function;
+        while (inner is InlineFunctionItem.CoercedFunctionItem coerced)
+            inner = coerced.Inner;
+        return inner is PartiallyAppliedItem ? null : For(function, arity);
+    }
+
     private static IReadOnlyList<FunctionParameterDef> ParametersFor(XQueryFunction builtIn, int arity, bool ownLoop)
     {
         var declared = builtIn.Parameters;
@@ -76,12 +90,9 @@ internal sealed class BuiltInArguments
         return all;
     }
 
-    /// <summary>Converts <paramref name="args"/> in place for a static call of <paramref name="function"/>, or throws the type error.</summary>
-    internal void Convert(XQueryFunction function, object?[] args, QueryExecutionContext context)
-        => FunctionCallOperator.ConvertArguments(function, Parameters, ItemTypeChecks, args, context);
-
     /// <summary>
-    /// The same conversion for a dynamic call or a partial application. Its errors are
+    /// Converts <paramref name="args"/> in place for a dynamic call or a partial application, as a
+    /// static call does but with no XPath 1.0 conversions, or throws the type error. Its errors are
     /// <see cref="XQueryRuntimeException"/>, as a dynamic call's were before it used this
     /// conversion; a static call's cardinality and FOTY0013 errors are the context's
     /// (<see cref="Functions.XQueryException"/>), as they were. A host catches each where it did.
@@ -90,7 +101,7 @@ internal sealed class BuiltInArguments
     {
         try
         {
-            Convert(function, args, context);
+            FunctionCallOperator.ConvertArguments(function, Parameters, ItemTypeChecks, args, context, staticCall: false);
         }
         catch (Functions.XQueryException e)
         {
