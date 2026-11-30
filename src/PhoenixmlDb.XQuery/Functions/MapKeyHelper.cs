@@ -30,23 +30,13 @@ internal static class MapKeyHelper
         // a scan of the whole map, which made every missed numeric lookup O(n).
         if (HasSameKeyComparer(map))
             return false;
-        // Cross-type fallback: untypedAtomic eq string per XPath semantics
-        if (key is XsUntypedAtomic ua)
-            return map.TryGetValue(ua.Value, out value);
-        if (key is string s)
-        {
-            if (map.TryGetValue(new XsUntypedAtomic(s), out value))
-                return true;
-            // xs:anyURI eq xs:string per XPath 3.1
-            if (map.TryGetValue(new XsAnyUri(s), out value))
-                return true;
-        }
-        // xs:anyURI matches xs:string
-        if (key is XsAnyUri uri)
-        {
-            if (map.TryGetValue(uri.Value, out value))
-                return true;
-        }
+        // Text: look for each type that the map's own comparer can find. It cannot find a stored
+        // xs:string subtype (its type name is part of the value) for a key of another type.
+        if (XdmMapKeyComparer.TextOf(key) is { } text
+            && (map.TryGetValue(text, out value)
+                || map.TryGetValue(new XsUntypedAtomic(text), out value)
+                || map.TryGetValue(new XsAnyUri(text), out value)))
+            return true;
         // Numeric cross-type: integer 4 matches double 4.0, float 4.0f, decimal 4m
         if (key is int or long or double or float or decimal or System.Numerics.BigInteger)
         {
