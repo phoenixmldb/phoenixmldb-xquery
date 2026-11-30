@@ -58,9 +58,9 @@ public sealed class ElementConstructorOperator : PhysicalOperator
 
         // Track attribute (namespace, localName) for XQDY0025 duplicate detection
         var seenAttrs = new HashSet<(NamespaceId, string)>();
-        void CheckDuplicateAttr(XdmAttribute a)
+        void CheckDuplicateAttr(XdmAttribute a, NamespaceId ns)
         {
-            if (!seenAttrs.Add((a.Namespace, a.LocalName)))
+            if (!seenAttrs.Add((ns, a.LocalName)))
                 throw new XQueryRuntimeException("XQDY0025",
                     $"Duplicate attribute in element constructor: {a.LocalName}");
             if (a.Prefix == "xml")
@@ -103,7 +103,7 @@ public sealed class ElementConstructorOperator : PhysicalOperator
             {
                 if (attrResult is XdmAttribute attr)
                 {
-                    CheckDuplicateAttr(attr);
+                    CheckDuplicateAttr(attr, attr.Namespace);
                     // Deep-copy attribute into constructed tree with new parent
                     var newAttrId = store.AllocateId();
                     var newAttr = new XdmAttribute
@@ -303,7 +303,8 @@ public sealed class ElementConstructorOperator : PhysicalOperator
                             $"type annotation ({contentAttr.TypeAnnotation}) is namespace-sensitive " +
                             "(xs:QName or xs:NOTATION); this is not permitted when construction=preserve " +
                             "because the namespace prefix may not be in scope in the new context.");
-                    CheckDuplicateAttr(contentAttr);
+                    var contentAttrNamespace = ForeignTreeImporter.NamespaceInTarget(contentAttr, store);
+                    CheckDuplicateAttr(contentAttr, contentAttrNamespace);
                     var newAttrId = store.AllocateId();
                     // XQuery 3.1 §3.9.1.2: preserve → retain type annotation; strip → xs:untypedAtomic
                     var attrTypeAnnotation = context.ConstructionMode == Analysis.ConstructionMode.Strip
@@ -313,7 +314,7 @@ public sealed class ElementConstructorOperator : PhysicalOperator
                     {
                         Id = newAttrId,
                         Document = constructedDocId,
-                        Namespace = contentAttr.Namespace,
+                        Namespace = contentAttrNamespace,
                         LocalName = contentAttr.LocalName,
                         Prefix = contentAttr.Prefix,
                         Value = contentAttr.Value,
@@ -341,6 +342,7 @@ public sealed class ElementConstructorOperator : PhysicalOperator
                                     $"Element content contains an attribute ('{arrAttr.LocalName}') whose " +
                                     $"type annotation ({arrAttr.TypeAnnotation}) is namespace-sensitive " +
                                     "(xs:QName or xs:NOTATION); this is not permitted when construction=preserve.");
+                            var arrAttrNamespace = ForeignTreeImporter.NamespaceInTarget(arrAttr, store);
                             // Attributes from array members are added to the element
                             var newAttrId = store.AllocateId();
                             // XQuery 3.1 §3.9.1.2: preserve → retain; strip → xs:untypedAtomic
@@ -351,7 +353,7 @@ public sealed class ElementConstructorOperator : PhysicalOperator
                             {
                                 Id = newAttrId,
                                 Document = constructedDocId,
-                                Namespace = arrAttr.Namespace,
+                                Namespace = arrAttrNamespace,
                                 LocalName = arrAttr.LocalName,
                                 Prefix = arrAttr.Prefix,
                                 Value = arrAttr.Value,
