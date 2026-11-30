@@ -87,7 +87,7 @@ public static class PendingUpdateApplicator
     /// <summary>
     /// Applies <paramref name="pul"/> as upd:applyUpdates does (XQUF 3.0 §8.2.3), to the store of each
     /// target node: the node's <see cref="XdmNode.Store"/>, or <see cref="QueryExecutionContext.NodeStore"/>
-    /// for a target with none. Every check is made before any store is called; if one fails, an
+    /// for a target with none. Every check is made before any store is changed; if one fails, an
     /// <see cref="XQueryRuntimeException"/> is thrown and nothing is changed. On success the list is
     /// empty.
     /// </summary>
@@ -129,7 +129,17 @@ public static class PendingUpdateApplicator
     /// before any store is changed.
     /// </para>
     /// <para>
-    /// The list is emptied after the checks and before the first store is called. A store that throws
+    /// After the checks, the store of each renamed node is asked for the namespace id of the new
+    /// name's URI (<see cref="INodeBuilder.InternNamespace(string)"/>): an id has a meaning only in the
+    /// store that gave it. This is done for the whole list, whichever stores its targets are in. A
+    /// store that throws then leaves the list as it was: this method has changed no node and written
+    /// no <c>fn:put</c>, and the exception goes to the caller. A store that was asked can have
+    /// registered the namespace, or changed something of its own. It must not change the list. A name
+    /// with no URI keeps its id, and so does a name for a store that is not an
+    /// <see cref="INodeBuilder"/>, or is an <see cref="InMemoryUpdatableNodeStore"/>.
+    /// </para>
+    /// <para>
+    /// The list is emptied after that and before the first store is changed. A store that throws
     /// while it is changed (a defect of the store, not an error of the query), a host writer that
     /// throws, or an <c>fn:put</c> the library cannot write (<c>phx:XUDY9001</c>: the file could not be
     /// written, or the host's resolver did not take a URI that is not a file), leaves the changes made
@@ -156,7 +166,8 @@ public static class PendingUpdateApplicator
     /// (<see cref="XdmDocumentStore.ResolveDocument(string)"/>).
     /// </para>
     /// </remarks>
-    /// <param name="pul">The pending updates. Empty afterwards, when no check fails.</param>
+    /// <param name="pul">The pending updates. Empty afterwards, when no check fails and each store gives
+    /// the namespace ids it is asked for.</param>
     /// <param name="context">The context of the run that collected the updates, or one like it: its node
     /// store takes the targets of no store, its resource policy authorises the <c>fn:put</c> writes, and
     /// an <c>fn:put</c> node is serialized with it.</param>
@@ -216,9 +227,12 @@ public static class PendingUpdateApplicator
             byStore[at].Updates.Add(primitive);
         }
         RequireDistinctFiles(puts);
+        // Every store gives its namespace ids before the list is emptied or any store is changed: a
+        // store can refuse a namespace.
+        var prepared = byStore.Select(g => (g.Store, g.Updates, Renames: RenamesOf(g.Updates, g.Store))).ToList();
         pul.Clear();
-        foreach (var (store, updates) in byStore)
-            Apply(updates, store);
+        foreach (var (store, updates, renames) in prepared)
+            Apply(updates, store, renames);
         foreach (var (put, authorized, policy) in puts)
             ApplyPut(put, authorized, policy, context);
     }
@@ -486,9 +500,15 @@ public static class PendingUpdateApplicator
     /// <summary>
     /// Applies a PUL to a node store. Returns the number of primitives applied.
     /// </summary>
+    /// <remarks>
+    /// Makes none of the checks of <see cref="ApplyUpdates"/>, and does not empty the list. The store is
+    /// asked for the namespace ids of the new names, as there, before this method changes it.
+    /// </remarks>
     public static int Apply(PendingUpdateList pul, IUpdatableNodeStore store)
+        => pul.HasUpdates ? Apply(pul, store, RenamesOf(pul, store)) : 0;
+
+    private static int Apply(PendingUpdateList pul, IUpdatableNodeStore store, List<(RenamePrimitive Rename, NamespaceId Namespace)> renames)
     {
-        if (!pul.HasUpdates) return 0;
         var applied = new HashSet<UpdatePrimitive>(ReferenceEqualityComparer.Instance);
         var inserts = pul.Primitives.OfType<InsertPrimitive>().ToList();
         var replaceValues = pul.Primitives.OfType<ReplaceValuePrimitive>().ToList();
@@ -509,9 +529,9 @@ public static class PendingUpdateApplicator
         {
             if (prim.Target is not XdmElement && ApplyReplaceValue(prim, store)) applied.Add(prim);
         }
-        foreach (var prim in pul.Primitives.OfType<RenamePrimitive>())
+        foreach (var (prim, ns) in renames)
         {
-            if (ApplyRename(prim, store)) applied.Add(prim);
+            if (ApplyRename(prim, ns, store)) applied.Add(prim);
         }
 
         // 2. upd:insertBefore, upd:insertAfter, upd:insertIntoAsFirst, upd:insertIntoAsLast.
@@ -778,14 +798,34 @@ public static class PendingUpdateApplicator
         return true;
     }
 
-    private static bool ApplyRename(RenamePrimitive prim, IUpdatableNodeStore store)
+    private static bool ApplyRename(RenamePrimitive prim, NamespaceId ns, IUpdatableNodeStore store)
     {
         if (prim.Target is not XdmNode target) return false;
         if (store is IAttributeUpdates attributeStore)
-            attributeStore.RenameNode(target.Id, prim.NewName.LocalName, prim.NewName.Namespace, prim.NewName.Prefix);
+            attributeStore.RenameNode(target.Id, prim.NewName.LocalName, ns, prim.NewName.Prefix);
         else
-            store.RenameNode(target.Id, prim.NewName.LocalName, prim.NewName.Namespace);
+            store.RenameNode(target.Id, prim.NewName.LocalName, ns);
         return true;
+    }
+
+    /// <summary>The renames of <paramref name="pul"/>, each with the namespace id of its new name in
+    /// <paramref name="store"/>.</summary>
+    private static List<(RenamePrimitive Rename, NamespaceId Namespace)> RenamesOf(PendingUpdateList pul, IUpdatableNodeStore store)
+        => pul.Primitives.OfType<RenamePrimitive>().Select(rename => (rename, NamespaceIn(store, rename.NewName))).ToList();
+
+    /// <summary>
+    /// The id that <paramref name="store"/> has for the namespace of a new name, found by its URI. The
+    /// id in the name is that of the query's store, or none when the query has no store that builds
+    /// nodes: in another store it was another namespace, or none. A name with no URI keeps its id, and
+    /// so does a name for a store that builds no nodes. An <see cref="InMemoryUpdatableNodeStore"/>
+    /// keeps it too: its nodes keep the ids of the store they were copied from, and an id it gives
+    /// itself could be one of those.
+    /// </summary>
+    private static NamespaceId NamespaceIn(IUpdatableNodeStore store, PhoenixmlDb.Core.QName name)
+    {
+        if (name.ResolvedNamespace is not { } uri || store is InMemoryUpdatableNodeStore || store is not INodeBuilder builder)
+            return name.Namespace;
+        return uri.Length == 0 ? NamespaceId.None : builder.InternNamespace(uri);
     }
 
     private static List<XdmNode> GetSourceNodes(object source)
