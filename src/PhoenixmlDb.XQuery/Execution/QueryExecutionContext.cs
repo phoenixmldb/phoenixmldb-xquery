@@ -980,7 +980,9 @@ public sealed class QueryExecutionContext : Ast.ExecutionContext, IDisposable
     /// was the copy's <c>e</c> and the input document had silently changed (BUGS.md #125).
     /// Items that are not nodes are returned unchanged.
     /// </summary>
-    internal List<object?> CopyUpdateContent(List<object?> items)
+    /// <param name="items">The sequence, as element content.</param>
+    /// <param name="contentStore">The store of the content (<see cref="UpdateTargets.ContentStore"/>).</param>
+    internal List<object?> CopyUpdateContent(List<object?> items, INodeBuilder? contentStore)
     {
         if (UpdateTargetStore is { } store)
         {
@@ -996,7 +998,21 @@ public sealed class QueryExecutionContext : Ast.ExecutionContext, IDisposable
         // objects were placed themselves: a node inserted into its own descendant made the tree
         // a cycle, and an inserted node left its old place (BUGS.md #127).
         if (NodeStore is not INodeBuilder builder)
+        {
+            // No store of the query that builds nodes: the nodes are copied into the new store of this
+            // update. The source objects were placed themselves: one node was then in two places. A
+            // node that no store holds is placed as before, and so is all content for a target in a
+            // store that is not an XdmDocumentStore.
+            if (contentStore is XdmDocumentStore copies)
+            {
+                for (var i = 0; i < items.Count; i++)
+                {
+                    if (items[i] is XdmNode node)
+                        items[i] = ForeignTreeImporter.ImportIfForeign(node, copies, requireChildren: true);
+                }
+            }
             return items;
+        }
         // A document node in the sequence stands for its children (XQuery 3.1 §3.9.1.3, which
         // XQUF's content processing follows); placed itself, it put a document inside one of its
         // own elements, and the tree became a cycle.

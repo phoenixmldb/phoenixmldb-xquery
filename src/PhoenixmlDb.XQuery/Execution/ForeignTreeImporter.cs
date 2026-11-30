@@ -26,13 +26,14 @@ internal static class ForeignTreeImporter
 {
     /// <summary>
     /// <paramref name="source"/> when it is not from another store than <paramref name="target"/>;
-    /// otherwise its import into <paramref name="target"/>.
+    /// otherwise its import into <paramref name="target"/>. A child that the source's store does not
+    /// have is left out, or with <paramref name="requireChildren"/>, is an error (FODC0002).
     /// </summary>
-    internal static XdmNode ImportIfForeign(XdmNode source, INodeBuilder target)
+    internal static XdmNode ImportIfForeign(XdmNode source, INodeBuilder target, bool requireChildren = false)
     {
         if (source.Store is not { } from || ReferenceEquals(from, target))
             return source;
-        return Import(source, from, target);
+        return Import(source, from, target, requireChildren);
     }
 
     /// <summary>
@@ -54,7 +55,7 @@ internal static class ForeignTreeImporter
         return to.InternNamespace(uri);
     }
 
-    private static XdmNode Import(XdmNode root, IXdmNodeStore from, INodeBuilder to)
+    private static XdmNode Import(XdmNode root, IXdmNodeStore from, INodeBuilder to, bool requireChildren)
     {
         var namespaces = new Dictionary<NamespaceId, NamespaceId>();
         NamespaceId Map(NamespaceId id)
@@ -141,6 +142,9 @@ internal static class ForeignTreeImporter
                     {
                         if (from.GetNode(elem.Children[i]) is { } child)
                             pending.Push((child, to.AllocateId(), id, children));
+                        else if (requireChildren)
+                            throw new XQueryRuntimeException("FODC0002",
+                                $"Node {elem.Id} cannot be copied: its node store does not have its child {elem.Children[i]}.");
                     }
                     copy = element;
                     break;
@@ -174,7 +178,8 @@ internal static class ForeignTreeImporter
                     copy = new XdmAttribute
                     {
                         Id = id, Document = attr.Document, Namespace = Map(attr.Namespace), LocalName = attr.LocalName,
-                        Prefix = attr.Prefix, Value = attr.Value, TypeAnnotation = attr.TypeAnnotation, IsId = attr.IsId,
+                        Prefix = attr.Prefix, Value = attr.Value, TypeAnnotation = attr.TypeAnnotation,
+                        IsId = attr.IsId, IsIdRef = attr.IsIdRef,
                     };
                     break;
                 case XdmText text:
