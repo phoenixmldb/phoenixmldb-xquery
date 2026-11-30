@@ -1024,11 +1024,12 @@ public sealed class QueryExecutionContext : Ast.ExecutionContext, IDisposable
             switch (items[i])
             {
                 case XdmAttribute a:
+                    var attributeNamespace = ForeignTreeImporter.NamespaceInTarget(a, builder);
                     var attribute = new XdmAttribute
                     {
                         Id = builder.AllocateId(),
                         Document = document ??= builder.AllocateDocumentId(),
-                        Namespace = a.Namespace,
+                        Namespace = attributeNamespace,
                         LocalName = a.LocalName,
                         Prefix = a.Prefix,
                         Value = a.Value,

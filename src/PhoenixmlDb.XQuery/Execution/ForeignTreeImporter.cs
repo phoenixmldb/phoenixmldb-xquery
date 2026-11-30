@@ -35,6 +35,25 @@ internal static class ForeignTreeImporter
         return Import(source, from, target);
     }
 
+    /// <summary>
+    /// The id that <paramref name="target"/> has for the namespace of <paramref name="attribute"/>,
+    /// found by its URI. An attribute of <paramref name="target"/>, or one that no store holds,
+    /// keeps its id.
+    /// </summary>
+    internal static NamespaceId NamespaceInTarget(XdmAttribute attribute, INodeBuilder target)
+        => attribute.Store is not { } from || ReferenceEquals(from, target)
+            ? attribute.Namespace
+            : MapNamespace(attribute.Namespace, attribute.Id, from, target);
+
+    private static NamespaceId MapNamespace(NamespaceId id, NodeId node, IXdmNodeStore from, INodeBuilder to)
+    {
+        if (id == NamespaceId.None) return NamespaceId.None;
+        var uri = from.GetNamespaceUri(id)
+            ?? throw new XQueryRuntimeException("FODC0002",
+                $"Node {node} is from another node store, which does not know its namespace id {id.Value}.");
+        return to.InternNamespace(uri);
+    }
+
     private static XdmNode Import(XdmNode root, IXdmNodeStore from, INodeBuilder to)
     {
         var namespaces = new Dictionary<NamespaceId, NamespaceId>();
@@ -42,12 +61,7 @@ internal static class ForeignTreeImporter
         {
             if (id == NamespaceId.None) return NamespaceId.None;
             if (!namespaces.TryGetValue(id, out var mapped))
-            {
-                var uri = from.GetNamespaceUri(id)
-                    ?? throw new XQueryRuntimeException("FODC0002",
-                        $"Node {root.Id} is from another node store, which does not know its namespace id {id.Value}.");
-                namespaces[id] = mapped = to.InternNamespace(uri);
-            }
+                namespaces[id] = mapped = MapNamespace(id, root.Id, from, to);
             return mapped;
         }
 
