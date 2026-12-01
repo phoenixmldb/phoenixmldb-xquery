@@ -2540,6 +2540,10 @@ supplied string as `xs:untypedAtomic` and apply function-conversion to
 the declared atomic type. Cast failures still surface a clean
 `XPTY0004` with the variable name.
 
+Since 3.3.0, text with a prefix (`q:k`) for an `xs:QName` variable is
+`XPTY0117`: text does not say which namespace the prefix is bound to.
+Text with no prefix (`k`) is still a name in no namespace.
+
 ## 1.3.6 (2026-05-13)
 
 ### Source-location audit Phase D7+D8: RelatedLocations + Length helper + conventions

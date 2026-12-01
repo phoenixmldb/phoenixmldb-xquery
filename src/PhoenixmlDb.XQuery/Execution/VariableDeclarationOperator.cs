@@ -48,6 +48,16 @@ public sealed class VariableDeclarationOperator : PhysicalOperator
                     or ItemType.Item or ItemType.Node or ItemType.Element or ItemType.Attribute
                     or ItemType.Text or ItemType.Document or ItemType.Comment))
             {
+                // Text does not say which namespace its prefix is bound to, and the bindings of a
+                // module need not be the host's: the name had a prefix and no namespace. A value
+                // given to fn:load-xquery-module (a load depth above 0) has another rule (F&O 3.1
+                // §16.3.1), which is not changed here. The text itself is not in the message: it
+                // is the host's.
+                if (TypeDeclaration.ItemType == ItemType.QName && context.ModuleLoadDepth == 0
+                    && TypeCastHelper.IsPrefixedQName(strValue))
+                    throw new XQueryRuntimeException("XPTY0117",
+                        $"declare variable ${VariableName}: text with a prefix cannot be the value of an xs:QName variable, "
+                        + "because text does not say which namespace the prefix is bound to");
                 try
                 {
                     externalValue = TypeCastHelper.CastValue(new Xdm.XsUntypedAtomic(strValue), TypeDeclaration.ItemType);
