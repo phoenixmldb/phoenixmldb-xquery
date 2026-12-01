@@ -927,6 +927,14 @@ public static class TypeCastHelper
         return new Xdm.XsGMonth(s);
     }
 
+    /// <summary>Whether <see cref="ParseQName"/> reads <paramref name="s"/> as a name with a prefix.</summary>
+    internal static bool IsPrefixedQName(string s)
+    {
+        var trimmed = s.Trim();
+        var colon = trimmed.IndexOf(':', StringComparison.Ordinal);
+        return colon > 0 && IsValidNCNameLex(trimmed[..colon]) && IsValidNCNameLex(trimmed[(colon + 1)..]);
+    }
+
     private static QName ParseQName(string s)
     {
         // Per XML Namespaces, a lexical QName is either an NCName or prefix:NCName.
