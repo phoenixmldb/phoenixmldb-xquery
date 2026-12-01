@@ -231,20 +231,27 @@ public sealed class BinaryOperatorNode : PhysicalOperator
 
         // Short-circuit logical operators: do not evaluate right operand
         // when left operand already determines the result.
-        if (Operator is BinaryOperator.Or)
+        if (Operator is BinaryOperator.And or BinaryOperator.Or)
         {
-            object? leftVal = null;
+            var leftOperand = new OperandBooleanValue();
             await foreach (var item in Left.ExecuteGuarded(context).ConfigureAwait(false))
-            { leftVal = item; break; }
-            if (QueryExecutionContext.EffectiveBooleanValue(leftVal))
             {
-                yield return true;
+                if (leftOperand.IsDecidedBy(item))
+                    break;
+            }
+            var deciding = Operator is BinaryOperator.Or;
+            if (leftOperand.Value == deciding)
+            {
+                yield return deciding;
                 yield break;
             }
-            object? rightVal = null;
+            var rightOperand = new OperandBooleanValue();
             await foreach (var item in Right.ExecuteGuarded(context).ConfigureAwait(false))
-            { rightVal = item; break; }
-            yield return QueryExecutionContext.EffectiveBooleanValue(rightVal);
+            {
+                if (rightOperand.IsDecidedBy(item))
+                    break;
+            }
+            yield return rightOperand.Value;
             yield break;
         }
 
@@ -262,23 +269,6 @@ public sealed class BinaryOperatorNode : PhysicalOperator
                 await foreach (var item in Right.ExecuteGuarded(context).ConfigureAwait(false))
                     yield return item;
             }
-            yield break;
-        }
-
-        if (Operator is BinaryOperator.And)
-        {
-            object? leftVal = null;
-            await foreach (var item in Left.ExecuteGuarded(context).ConfigureAwait(false))
-            { leftVal = item; break; }
-            if (!QueryExecutionContext.EffectiveBooleanValue(leftVal))
-            {
-                yield return false;
-                yield break;
-            }
-            object? rightVal = null;
-            await foreach (var item in Right.ExecuteGuarded(context).ConfigureAwait(false))
-            { rightVal = item; break; }
-            yield return QueryExecutionContext.EffectiveBooleanValue(rightVal);
             yield break;
         }
 
@@ -577,18 +567,58 @@ public sealed class BinaryOperatorNode : PhysicalOperator
         return EvaluateBinary(leftValue, rightValue, context);
     }
 
+    /// <summary>
+    /// The effective boolean value of an operand of and/or (XPath 3.1 §2.4.3), from its items one
+    /// at a time: true when the first item is a node, whatever follows; FORG0006 for two or more
+    /// items of which the first is not a node. Only the first item was read, so
+    /// <c>(1, 2) and true()</c> was true.
+    /// </summary>
+    private struct OperandBooleanValue
+    {
+        private object? _first;
+        private bool _hasFirst;
+
+        /// <summary>Takes the next item. True when no more items are needed: it is a node, and the first item.</summary>
+        public bool IsDecidedBy(object? item)
+        {
+            if (_hasFirst)
+                throw new XQueryRuntimeException("FORG0006",
+                    "Effective boolean value not defined for a sequence of two or more items starting with a non-node value");
+            _first = item;
+            _hasFirst = true;
+            return item is XdmNode or TextNodeItem or System.Xml.XmlNode or System.Xml.Linq.XNode;
+        }
+
+        /// <summary>The value, after the item that decides it or the last one.</summary>
+        public readonly bool Value => QueryExecutionContext.EffectiveBooleanValue(_first);
+    }
+
+    /// <summary>The same for an operand's synchronous result.</summary>
+    private static bool OperandIsTrue(object? result)
+    {
+        if (result is not object?[] items)
+            return QueryExecutionContext.EffectiveBooleanValue(result);
+        var operand = new OperandBooleanValue();
+        foreach (var item in items)
+        {
+            if (operand.IsDecidedBy(item))
+                break;
+        }
+        return operand.Value;
+    }
+
     internal override object? EvaluateSync(QueryExecutionContext context)
     {
         switch (Operator)
         {
-            // As ExecuteAsync: the effective boolean value of each operand's FIRST item, and the
-            // right operand only when the left does not decide.
+            // As ExecuteAsync: the effective boolean value of each operand, the left one first, and
+            // the right operand only when the left does not decide.
             case BinaryOperator.Or:
-                return QueryExecutionContext.EffectiveBooleanValue(FirstSyncItem(Left.EvaluateSyncGuarded(context)))
-                    || QueryExecutionContext.EffectiveBooleanValue(FirstSyncItem(Right.EvaluateSyncGuarded(context)));
+                return OperandIsTrue(Left.EvaluateSyncGuarded(context))
+                    || OperandIsTrue(Right.EvaluateSyncGuarded(context));
             case BinaryOperator.And:
-                return QueryExecutionContext.EffectiveBooleanValue(FirstSyncItem(Left.EvaluateSyncGuarded(context)))
-                    && QueryExecutionContext.EffectiveBooleanValue(FirstSyncItem(Right.EvaluateSyncGuarded(context)));
+                return OperandIsTrue(Left.EvaluateSyncGuarded(context))
+                    && OperandIsTrue(Right.EvaluateSyncGuarded(context));
             // The node-set operators, as in ExecuteAsync: nodes only, duplicates by identity removed,
             // document order. `*|comment()|processing-instruction()`, which an ISO Schematron
             // validator applies templates to at every node of every pattern, is the hottest
@@ -879,12 +909,8 @@ public sealed class BinaryOperatorNode : PhysicalOperator
             BinaryOperator.GreaterThan or BinaryOperator.GeneralGreaterThan => ValueCompare(left, right, stringComparison) > 0,
             BinaryOperator.GreaterOrEqual or BinaryOperator.GeneralGreaterOrEqual => ValueCompare(left, right, stringComparison) >= 0,
 
-            // Logical (And/Or now handled via short-circuit in ExecuteAsync;
-            // this path only reached from general comparison pairs)
-            BinaryOperator.And => QueryExecutionContext.EffectiveBooleanValue(left) &&
-                                  QueryExecutionContext.EffectiveBooleanValue(right),
-            BinaryOperator.Or => QueryExecutionContext.EffectiveBooleanValue(left) ||
-                                 QueryExecutionContext.EffectiveBooleanValue(right),
+            // And/Or are not here: ExecuteAsync and EvaluateSync take the boolean value of each
+            // whole operand, the left one first.
 
             // String
             BinaryOperator.Concat => $"{left}{right}",

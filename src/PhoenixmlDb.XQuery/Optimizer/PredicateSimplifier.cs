@@ -12,27 +12,14 @@ public sealed class PredicateSimplifier : XQueryExpressionRewriter
         var left = Rewrite(expr.Left);
         var right = Rewrite(expr.Right);
 
-        // Simplify AND with true/false
-        if (expr.Operator == BinaryOperator.And)
-        {
-            if (left is BooleanLiteral { Value: true })
-                return right;
-            if (right is BooleanLiteral { Value: true })
-                return left;
-            if (left is BooleanLiteral { Value: false } || right is BooleanLiteral { Value: false })
-                return new BooleanLiteral { Value = false, Location = expr.Location };
-        }
-
-        // Simplify OR with true/false
-        if (expr.Operator == BinaryOperator.Or)
-        {
-            if (left is BooleanLiteral { Value: false })
-                return right;
-            if (right is BooleanLiteral { Value: false })
-                return left;
-            if (left is BooleanLiteral { Value: true } || right is BooleanLiteral { Value: true })
-                return new BooleanLiteral { Value = true, Location = expr.Location };
-        }
+        // Only a LEFT literal that decides the result replaces AND or OR. The result is an
+        // xs:boolean, so an operand never replaces the expression: as a predicate,
+        // [true and 2] is true for every item, but [2] selects by position. A right literal
+        // does not decide it either: the left operand is evaluated first, and can be an error.
+        if (expr.Operator == BinaryOperator.And && left is BooleanLiteral { Value: false })
+            return new BooleanLiteral { Value = false, Location = expr.Location };
+        if (expr.Operator == BinaryOperator.Or && left is BooleanLiteral { Value: true })
+            return new BooleanLiteral { Value = true, Location = expr.Location };
 
         // Simplify comparisons with self (x = x -> true for atomic values)
         if ((expr.Operator == BinaryOperator.Equal || expr.Operator == BinaryOperator.GeneralEqual) &&
