@@ -21,7 +21,7 @@ public sealed class ContextItemDeclarationOperator : PhysicalOperator
 
     public override async IAsyncEnumerable<object?> ExecuteAsync(QueryExecutionContext context)
     {
-        context.Trace(this);
+        QueryExecutionContext.Trace(context, this);
         // If external: use externally-supplied context item if available
         if (IsExternal)
         {

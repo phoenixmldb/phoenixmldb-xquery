@@ -26,7 +26,7 @@ public sealed class NamespaceNodeOperator : PhysicalOperator
 
     public override async IAsyncEnumerable<object?> ExecuteAsync(QueryExecutionContext context)
     {
-        context.Trace(this);
+        QueryExecutionContext.Trace(context, this);
         string prefix;
         if (DirectPrefix != null)
             prefix = DirectPrefix;

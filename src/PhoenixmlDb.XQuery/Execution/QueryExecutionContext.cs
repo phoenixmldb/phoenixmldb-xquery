@@ -375,8 +375,9 @@ public sealed class QueryExecutionContext : Ast.ExecutionContext, IDisposable
     /// </summary>
     public Action<PhysicalOperator, QueryExecutionContext>? TraceListener { get; set; }
 
-    /// <summary>Invokes <see cref="TraceListener"/>, if a host installed one.</summary>
-    internal void Trace(PhysicalOperator op) => TraceListener?.Invoke(op, this);
+    /// <summary>Invokes the context's <see cref="TraceListener"/>, if a host installed one.</summary>
+    internal static void Trace(QueryExecutionContext? context, PhysicalOperator op) =>
+        context?.TraceListener?.Invoke(op, context);
 
     /// <summary>
     /// How many fn:load-xquery-module calls this context is nested inside: 0 for a query's own

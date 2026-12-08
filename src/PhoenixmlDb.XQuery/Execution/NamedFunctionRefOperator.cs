@@ -20,7 +20,7 @@ public sealed class NamedFunctionRefOperator : PhysicalOperator
 
     public override async IAsyncEnumerable<object?> ExecuteAsync(QueryExecutionContext context)
     {
-        context.Trace(this);
+        QueryExecutionContext.Trace(context, this);
         await Task.CompletedTask;
         var func = context.Functions.Resolve(Name, Arity)
             ?? Functions.SchemaTypeConstructorFunction.TryCreate(Name, Arity, context);

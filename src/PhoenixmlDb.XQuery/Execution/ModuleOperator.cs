@@ -23,7 +23,7 @@ public sealed class ModuleOperator : PhysicalOperator
 
     public override async IAsyncEnumerable<object?> ExecuteAsync(QueryExecutionContext context)
     {
-        context.Trace(this);
+        QueryExecutionContext.Trace(context, this);
         // Set namespace bindings from prolog for runtime use by computed constructors
         if (NamespaceBindings != null)
         {

@@ -24,7 +24,7 @@ public sealed class ComputedAttributeConstructorOperator : PhysicalOperator
 
     public override async IAsyncEnumerable<object?> ExecuteAsync(QueryExecutionContext context)
     {
-        context.Trace(this);
+        QueryExecutionContext.Trace(context, this);
         var (localName, prefix, expandedNs) = await EvaluateNameAsync(NameOperator, context, HasLiteralName).ConfigureAwait(false);
 
         // Auto-generate a prefix when namespace URI is present but no prefix was given.

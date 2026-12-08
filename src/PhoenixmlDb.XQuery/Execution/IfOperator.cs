@@ -38,7 +38,7 @@ public sealed class IfOperator : PhysicalOperator
 
     public override async IAsyncEnumerable<object?> ExecuteAsync(QueryExecutionContext context)
     {
-        context.Trace(this);
+        QueryExecutionContext.Trace(context, this);
         object? condValue = null;
         await foreach (var item in Condition.ExecuteGuarded(context))
         {

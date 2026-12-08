@@ -22,7 +22,7 @@ public sealed class DynamicPartialApplicationOperator : PhysicalOperator
 
     public override async IAsyncEnumerable<object?> ExecuteAsync(QueryExecutionContext context)
     {
-        context.Trace(this);
+        QueryExecutionContext.Trace(context, this);
         // Evaluate the function expression
         object? funcVal = null;
         await foreach (var item in FuncExpression.ExecuteGuarded(context))

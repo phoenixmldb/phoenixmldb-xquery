@@ -31,7 +31,7 @@ public sealed class ElementConstructorOperator : PhysicalOperator
 
     public override async IAsyncEnumerable<object?> ExecuteAsync(QueryExecutionContext context)
     {
-        context.Trace(this);
+        QueryExecutionContext.Trace(context, this);
         // This used to serialize the element to an xs:string instead. There is no correct
         // result to return here — an element constructor without a node builder cannot
         // produce an element — so the string stood in for one and the wrong answer surfaced

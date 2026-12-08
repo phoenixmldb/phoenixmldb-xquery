@@ -21,7 +21,7 @@ public sealed class ReplaceNodeOperator : PhysicalOperator
 
     public override async IAsyncEnumerable<object?> ExecuteAsync(QueryExecutionContext context)
     {
-        context.Trace(this);
+        QueryExecutionContext.Trace(context, this);
         // XQUF 3.0 §5.3.1. The replacement sequence first, then the target.
         var replacementItems = new List<object?>();
         await foreach (var item in Replacement.ExecuteGuarded(context))

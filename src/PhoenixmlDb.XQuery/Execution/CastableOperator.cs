@@ -21,7 +21,7 @@ public sealed class CastableOperator : PhysicalOperator
 
     public override async IAsyncEnumerable<object?> ExecuteAsync(QueryExecutionContext context)
     {
-        context.Trace(this);
+        QueryExecutionContext.Trace(context, this);
         // The operand is atomized first, and an atomization error is an error, not "false": a map
         // or function item has no typed value (FOTY0013; QT3 CastableAs666/668). The whole
         // operand was taken as is, and the catch-all below turned that into false. Atomizing

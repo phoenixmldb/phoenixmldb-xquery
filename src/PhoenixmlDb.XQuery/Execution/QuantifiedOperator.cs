@@ -21,7 +21,7 @@ public sealed class QuantifiedOperator : PhysicalOperator
 
     public override async IAsyncEnumerable<object?> ExecuteAsync(QueryExecutionContext context)
     {
-        context.Trace(this);
+        QueryExecutionContext.Trace(context, this);
         var result = await EvaluateBindingsAsync(context, 0);
         yield return result;
     }

@@ -23,7 +23,7 @@ public sealed class DynamicFunctionCallOperator : PhysicalOperator
 
     public override async IAsyncEnumerable<object?> ExecuteAsync(QueryExecutionContext context)
     {
-        context.Trace(this);
+        QueryExecutionContext.Trace(context, this);
         object? funcVal = null;
         int funcItemCount = 0;
         await foreach (var item in FunctionExpression.ExecuteGuarded(context))

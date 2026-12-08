@@ -20,7 +20,7 @@ public sealed class CommentConstructorOperator : PhysicalOperator
 
     public override async IAsyncEnumerable<object?> ExecuteAsync(QueryExecutionContext context)
     {
-        context.Trace(this);
+        QueryExecutionContext.Trace(context, this);
         var sb = new StringBuilder();
         await foreach (var item in ContentOperator.ExecuteGuarded(context))
         {

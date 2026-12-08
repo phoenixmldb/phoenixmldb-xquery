@@ -20,7 +20,7 @@ public sealed class RangeOperator : PhysicalOperator
 
     public override async IAsyncEnumerable<object?> ExecuteAsync(QueryExecutionContext context)
     {
-        context.Trace(this);
+        QueryExecutionContext.Trace(context, this);
         if (await EvaluateBoundsAsync(context).ConfigureAwait(false) is not var (sBig, eBig))
             yield break;
         if (sBig < long.MinValue || eBig > long.MaxValue)

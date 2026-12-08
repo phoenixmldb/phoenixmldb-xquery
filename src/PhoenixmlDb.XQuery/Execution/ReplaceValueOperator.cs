@@ -21,7 +21,7 @@ public sealed class ReplaceValueOperator : PhysicalOperator
 
     public override async IAsyncEnumerable<object?> ExecuteAsync(QueryExecutionContext context)
     {
-        context.Trace(this);
+        QueryExecutionContext.Trace(context, this);
         // XQUF 3.0 §5.3.2. The new value as the content of a text node constructor: every item
         // atomized, the strings joined with a space. Only the first item was taken, unatomized,
         // and a node became the text of its .NET object.

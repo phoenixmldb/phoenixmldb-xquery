@@ -18,7 +18,7 @@ public sealed class PIConstructorOperator : PhysicalOperator
 
     public override async IAsyncEnumerable<object?> ExecuteAsync(QueryExecutionContext context)
     {
-        context.Trace(this);
+        QueryExecutionContext.Trace(context, this);
         var target = await EvaluateTargetAsync(DirectTarget, TargetOperator, context).ConfigureAwait(false);
 
         // Evaluate content

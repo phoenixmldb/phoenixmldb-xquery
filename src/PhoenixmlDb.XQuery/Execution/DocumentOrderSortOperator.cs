@@ -28,7 +28,7 @@ public sealed class DocumentOrderSortOperator : PhysicalOperator
 
     public override async IAsyncEnumerable<object?> ExecuteAsync(QueryExecutionContext context)
     {
-        context.Trace(this);
+        QueryExecutionContext.Trace(context, this);
         var items = new List<object?>();
         var allNodes = true;
         var seen = new HashSet<(ulong, NodeId)>();
