@@ -167,17 +167,21 @@ public sealed partial class XdmDocumentStore : INodeBuilder, IDocumentResolver, 
             ? Security.AuthorizedFile.OpenRead(policy, new Uri(path), LoadAccess, requested)
             : File.OpenRead(path);
 
-    private PhoenixmlDb.Core.Xml.XIncludeOptions Guarded(PhoenixmlDb.Core.Xml.XIncludeOptions options)
+    private PhoenixmlDb.Core.Xml.XIncludeOptions Guarded(
+        PhoenixmlDb.Core.Xml.XIncludeOptions options, string? documentUri)
     {
         if (XIncludePolicy is { } policy)
             return Security.PolicyXIncludeResolver.Guard(options, policy);
         if (options.Resolver is not null)
             return options;
 
-        var roots = DriveInfo.GetDrives()
-            .Where(d => d.IsReady)
-            .Select(d => d.RootDirectory.FullName)
-            .ToArray();
+        var root = documentUri is not null
+            && Uri.TryCreate(documentUri, UriKind.Absolute, out var uri)
+            && uri.IsFile
+            ? Path.GetDirectoryName(uri.LocalPath)
+            : null;
+        if (string.IsNullOrEmpty(root))
+            return options;
         return new PhoenixmlDb.Core.Xml.XIncludeOptions
         {
             Enabled = options.Enabled,
@@ -192,7 +196,7 @@ public sealed partial class XdmDocumentStore : INodeBuilder, IDocumentResolver, 
             Resolver = new PhoenixmlDb.Core.Xml.LocalFileResourceResolver
             {
                 AllowRemote = options.AllowRemote,
-                AllowedRoots = roots,
+                AllowedRoots = [root],
                 MaxResourceBytes = options.MaxResourceBytes,
             },
         };
@@ -222,7 +226,7 @@ public sealed partial class XdmDocumentStore : INodeBuilder, IDocumentResolver, 
             return xml;
         using var sr = new System.IO.StringReader(xml);
         using var reader = System.Xml.XmlReader.Create(sr, XIncludeDomReaderSettings);
-        return ExpandXInclude(reader, documentUri, Guarded(opts));
+        return ExpandXInclude(reader, documentUri, Guarded(opts, documentUri));
     }
 
     /// <summary>
@@ -346,7 +350,7 @@ public sealed partial class XdmDocumentStore : INodeBuilder, IDocumentResolver, 
             // (honors the document's XML declaration / BOM); pre-decoding with a bare StreamReader
             // would mis-read a non-UTF-8 document that declares its encoding without a BOM.
             using var reader = System.Xml.XmlReader.Create(stream, XIncludeDomReaderSettings);
-            result = parser.Parse(ExpandXInclude(reader, documentUri, Guarded(opts)), documentUri);
+            result = parser.Parse(ExpandXInclude(reader, documentUri, Guarded(opts, documentUri)), documentUri);
         }
         else
         {
