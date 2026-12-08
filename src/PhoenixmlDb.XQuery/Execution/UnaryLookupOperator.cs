@@ -21,6 +21,7 @@ public sealed class UnaryLookupOperator : PhysicalOperator
 
     public override async IAsyncEnumerable<object?> ExecuteAsync(QueryExecutionContext context)
     {
+        QueryExecutionContext.Trace(context, this);
         var contextItem = context.ContextItem;
         if (contextItem == null)
             yield break;

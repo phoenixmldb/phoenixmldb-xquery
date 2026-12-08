@@ -20,6 +20,7 @@ public sealed class DeleteOperator : PhysicalOperator
 
     public override async IAsyncEnumerable<object?> ExecuteAsync(QueryExecutionContext context)
     {
+        QueryExecutionContext.Trace(context, this);
         // XQUF 3.0 §5.2: zero or more nodes (XUTY0007); a node with no parent is not deleted.
         var targets = new List<object?>();
         await foreach (var item in Target.ExecuteGuarded(context))

@@ -44,6 +44,7 @@ public sealed class VariableOperator : PhysicalOperator
 
     public override async IAsyncEnumerable<object?> ExecuteAsync(QueryExecutionContext context)
     {
+        QueryExecutionContext.Trace(context, this);
         await Task.CompletedTask;
         var value = context.GetVariable(VariableName);
         // Explicitly handle sequences (object?[]) by enumerating items

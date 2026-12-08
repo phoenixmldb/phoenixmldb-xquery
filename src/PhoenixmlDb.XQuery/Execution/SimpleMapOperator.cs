@@ -32,6 +32,7 @@ public sealed class SimpleMapOperator : PhysicalOperator
 
     public override async IAsyncEnumerable<object?> ExecuteAsync(QueryExecutionContext context)
     {
+        QueryExecutionContext.Trace(context, this);
         if (!RequiresPositionalAccess)
         {
             var position = 0;

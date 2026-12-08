@@ -24,6 +24,7 @@ public sealed class ConstantOperator : PhysicalOperator
 
     public override async IAsyncEnumerable<object?> ExecuteAsync(QueryExecutionContext context)
     {
+        QueryExecutionContext.Trace(context, this);
         await Task.CompletedTask;
         yield return Value;
     }

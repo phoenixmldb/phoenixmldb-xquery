@@ -22,6 +22,7 @@ public sealed class LookupOperator : PhysicalOperator
 
     public override async IAsyncEnumerable<object?> ExecuteAsync(QueryExecutionContext context)
     {
+        QueryExecutionContext.Trace(context, this);
         // Collect all base items — postfix lookup distributes over the sequence
         var baseItems = new List<object?>();
         await foreach (var item in Base.ExecuteGuarded(context))

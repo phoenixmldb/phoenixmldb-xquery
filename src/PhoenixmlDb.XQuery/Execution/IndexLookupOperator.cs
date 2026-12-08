@@ -36,6 +36,7 @@ public sealed class IndexLookupOperator : PhysicalOperator
 
     public override async IAsyncEnumerable<object?> ExecuteAsync(QueryExecutionContext context)
     {
+        QueryExecutionContext.Trace(context, this);
         // A predicate slot may carry a VariableComparand sentinel (when the
         // optimizer recognized `@attr = $var`) instead of a plan-time literal.
         // Resolve it to the variable's bound CLR value now, before dispatch, so

@@ -21,6 +21,7 @@ public sealed class TryCatchOperator : PhysicalOperator
 
     public override async IAsyncEnumerable<object?> ExecuteAsync(QueryExecutionContext context)
     {
+        QueryExecutionContext.Trace(context, this);
         List<object?> results;
         try
         {

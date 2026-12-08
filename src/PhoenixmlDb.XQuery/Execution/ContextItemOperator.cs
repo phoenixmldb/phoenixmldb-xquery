@@ -30,6 +30,7 @@ public sealed class ContextItemOperator : PhysicalOperator
 
     public override async IAsyncEnumerable<object?> ExecuteAsync(QueryExecutionContext context)
     {
+        QueryExecutionContext.Trace(context, this);
         await Task.CompletedTask;
         var item = context.ContextItem;
         if (item == null)

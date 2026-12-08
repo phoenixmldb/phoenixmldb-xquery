@@ -22,6 +22,7 @@ public sealed class ThinArrowOperator : PhysicalOperator
 
     public override async IAsyncEnumerable<object?> ExecuteAsync(QueryExecutionContext context)
     {
+        QueryExecutionContext.Trace(context, this);
         object? exprResult = null;
         await foreach (var item in Expression.ExecuteGuarded(context))
             exprResult = item;

@@ -21,6 +21,7 @@ public sealed class RenameOperator : PhysicalOperator
 
     public override async IAsyncEnumerable<object?> ExecuteAsync(QueryExecutionContext context)
     {
+        QueryExecutionContext.Trace(context, this);
         // XQUF 3.0 §5.4: the target is one element, attribute or processing instruction.
         var targetNode = await UpdateTargets.SingleAsync(Target, context, "rename expression", "XUTY0012",
             "element, attribute or processing instruction",

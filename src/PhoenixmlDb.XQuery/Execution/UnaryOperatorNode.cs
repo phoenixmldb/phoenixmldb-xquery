@@ -20,6 +20,7 @@ public sealed class UnaryOperatorNode : PhysicalOperator
 
     public override async IAsyncEnumerable<object?> ExecuteAsync(QueryExecutionContext context)
     {
+        QueryExecutionContext.Trace(context, this);
         object? value;
         bool hasValue;
         if (Operator == UnaryOperator.Not)

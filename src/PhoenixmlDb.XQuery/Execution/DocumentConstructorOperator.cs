@@ -20,6 +20,7 @@ public sealed class DocumentConstructorOperator : PhysicalOperator
 
     public override async IAsyncEnumerable<object?> ExecuteAsync(QueryExecutionContext context)
     {
+        QueryExecutionContext.Trace(context, this);
         // This used to yield the content directly, dropping the document wrapper — so
         // `document{...} instance of document-node()` was false and every step relying on the
         // document node silently addressed its children instead. Same shape as the element

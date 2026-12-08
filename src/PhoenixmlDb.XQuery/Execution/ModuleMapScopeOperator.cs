@@ -16,6 +16,7 @@ internal sealed class ModuleMapScopeOperator : PhysicalOperator
 
     public override async IAsyncEnumerable<object?> ExecuteAsync(QueryExecutionContext context)
     {
+        QueryExecutionContext.Trace(context, this);
         var savedModules = context.ExternalModules;
         var savedLocations = context.ExternalModuleLocations;
         context.ExternalModules = ExternalModules ?? savedModules;

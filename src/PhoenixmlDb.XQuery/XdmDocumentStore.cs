@@ -167,8 +167,40 @@ public sealed partial class XdmDocumentStore : INodeBuilder, IDocumentResolver, 
             ? Security.AuthorizedFile.OpenRead(policy, new Uri(path), LoadAccess, requested)
             : File.OpenRead(path);
 
-    private PhoenixmlDb.Core.Xml.XIncludeOptions Guarded(PhoenixmlDb.Core.Xml.XIncludeOptions options)
-        => XIncludePolicy is { } policy ? Security.PolicyXIncludeResolver.Guard(options, policy) : options;
+    private PhoenixmlDb.Core.Xml.XIncludeOptions Guarded(
+        PhoenixmlDb.Core.Xml.XIncludeOptions options, string? documentUri)
+    {
+        if (XIncludePolicy is { } policy)
+            return Security.PolicyXIncludeResolver.Guard(options, policy);
+        if (options.Resolver is not null)
+            return options;
+
+        var root = documentUri is not null
+            && Uri.TryCreate(documentUri, UriKind.Absolute, out var uri)
+            && uri.IsFile
+            ? Path.GetDirectoryName(uri.LocalPath)
+            : null;
+        if (string.IsNullOrEmpty(root))
+            return options;
+        return new PhoenixmlDb.Core.Xml.XIncludeOptions
+        {
+            Enabled = options.Enabled,
+            AllowRemote = options.AllowRemote,
+            MaxIncludeDepth = options.MaxIncludeDepth,
+            MaxExpansionDepth = options.MaxExpansionDepth,
+            MaxExpandedNodes = options.MaxExpandedNodes,
+            MaxResourceBytes = options.MaxResourceBytes,
+            MaxResourceRequests = options.MaxResourceRequests,
+            MaxTotalResourceBytes = options.MaxTotalResourceBytes,
+            MaxXPathEvalMilliseconds = options.MaxXPathEvalMilliseconds,
+            Resolver = new PhoenixmlDb.Core.Xml.LocalFileResourceResolver
+            {
+                AllowRemote = options.AllowRemote,
+                AllowedRoots = [root],
+                MaxResourceBytes = options.MaxResourceBytes,
+            },
+        };
+    }
 
     private static readonly System.Xml.XmlReaderSettings XIncludeDomReaderSettings = new()
     {
@@ -194,7 +226,7 @@ public sealed partial class XdmDocumentStore : INodeBuilder, IDocumentResolver, 
             return xml;
         using var sr = new System.IO.StringReader(xml);
         using var reader = System.Xml.XmlReader.Create(sr, XIncludeDomReaderSettings);
-        return ExpandXInclude(reader, documentUri, Guarded(opts));
+        return ExpandXInclude(reader, documentUri, Guarded(opts, documentUri));
     }
 
     /// <summary>
@@ -318,7 +350,7 @@ public sealed partial class XdmDocumentStore : INodeBuilder, IDocumentResolver, 
             // (honors the document's XML declaration / BOM); pre-decoding with a bare StreamReader
             // would mis-read a non-UTF-8 document that declares its encoding without a BOM.
             using var reader = System.Xml.XmlReader.Create(stream, XIncludeDomReaderSettings);
-            result = parser.Parse(ExpandXInclude(reader, documentUri, Guarded(opts)), documentUri);
+            result = parser.Parse(ExpandXInclude(reader, documentUri, Guarded(opts, documentUri)), documentUri);
         }
         else
         {

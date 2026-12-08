@@ -20,6 +20,7 @@ public sealed class ArrayConstructorOperator : PhysicalOperator
 
     public override async IAsyncEnumerable<object?> ExecuteAsync(QueryExecutionContext context)
     {
+        QueryExecutionContext.Trace(context, this);
         var array = new List<object?>();
         if (Kind == ArrayConstructorKind.Square)
         {

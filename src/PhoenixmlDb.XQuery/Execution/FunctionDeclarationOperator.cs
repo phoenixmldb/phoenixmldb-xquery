@@ -53,6 +53,7 @@ public sealed class FunctionDeclarationOperator : PhysicalOperator
 
     public override async IAsyncEnumerable<object?> ExecuteAsync(QueryExecutionContext context)
     {
+        QueryExecutionContext.Trace(context, this);
         await Task.CompletedTask;
         var func = new InlineFunctionItem(Parameters, Body, context, moduleBaseUri: ModuleBaseUri,
             moduleTargetNamespace: ModuleTargetNamespace,

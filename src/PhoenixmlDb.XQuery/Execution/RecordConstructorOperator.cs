@@ -20,6 +20,7 @@ public sealed class RecordConstructorOperator : PhysicalOperator
 
     public override async IAsyncEnumerable<object?> ExecuteAsync(QueryExecutionContext context)
     {
+        QueryExecutionContext.Trace(context, this);
         // Records are maps with ordered fields (XPath 4.0) — preserve field order.
         var result = new OrderedXdmMap(XdmMapKeyComparer.Instance);
         foreach (var (name, valueOp) in Fields)

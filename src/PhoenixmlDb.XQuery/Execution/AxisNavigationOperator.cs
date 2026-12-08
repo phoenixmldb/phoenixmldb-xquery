@@ -164,6 +164,7 @@ public sealed class AxisNavigationOperator : PhysicalOperator
 
     public override async IAsyncEnumerable<object?> ExecuteAsync(QueryExecutionContext context)
     {
+        QueryExecutionContext.Trace(context, this);
         // Per XPath spec, all path expressions return unique nodes in document order.
         // We need to collect, deduplicate, and sort for axes that may produce
         // duplicates from multiple input nodes (e.g., @*/parent::* yields the same

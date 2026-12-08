@@ -36,6 +36,7 @@ public sealed class FlworOperator : PhysicalOperator
 
     public override async IAsyncEnumerable<object?> ExecuteAsync(QueryExecutionContext context)
     {
+        QueryExecutionContext.Trace(context, this);
         var run = new Run(Clauses.Count);
 
         var hasResults = false;

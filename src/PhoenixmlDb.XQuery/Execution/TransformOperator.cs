@@ -23,6 +23,7 @@ public sealed class TransformOperator : PhysicalOperator
 
     public override async IAsyncEnumerable<object?> ExecuteAsync(QueryExecutionContext context)
     {
+        QueryExecutionContext.Trace(context, this);
         // The modify clause collects its updates in a list of its own, which is applied to the
         // copies before the return clause runs. The copy and return clauses add to the list that
         // is active outside (XQUF 3.0 §5.6: the expression's pending update list merges theirs),

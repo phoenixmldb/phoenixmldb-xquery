@@ -22,6 +22,7 @@ public sealed class AttributeConstructorOperator : PhysicalOperator
 
     public override async IAsyncEnumerable<object?> ExecuteAsync(QueryExecutionContext context)
     {
+        QueryExecutionContext.Trace(context, this);
         // Evaluate value
         var sb = new StringBuilder();
         await foreach (var item in ValueOperator.ExecuteGuarded(context))

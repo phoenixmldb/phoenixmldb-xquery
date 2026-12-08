@@ -68,8 +68,8 @@ public sealed class XIncludeUnderPolicyTests : IDisposable
     [Theory]
     [InlineData("leak-xml.xml", "outside-content")]
     [InlineData("leak-text.xml", "outside-text")]
-    public void With_no_policy_the_include_is_read_as_before(string file, string expected)
-        => Load(file, null).Should().Be(expected);
+    public void With_no_policy_an_include_cannot_escape_the_source_folder(string file, string expected)
+        => Load(file, null).Should().NotContain(expected);
 
     private sealed class OnlySource : ResourceResolverBase
     {

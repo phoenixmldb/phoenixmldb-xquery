@@ -21,6 +21,7 @@ public sealed class BinaryOperatorNode : PhysicalOperator
 
     public override async IAsyncEnumerable<object?> ExecuteAsync(QueryExecutionContext context)
     {
+        QueryExecutionContext.Trace(context, this);
         // Union/Intersect/Except are sequence operations, not scalar operations
         if (Operator is BinaryOperator.Union)
         {

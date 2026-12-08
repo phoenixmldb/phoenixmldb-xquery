@@ -95,7 +95,11 @@ public abstract class PhysicalOperator
     /// <see cref="Functions.XQueryException"/>s with module/line/column info so users can
     /// pinpoint errors in multi-module XSLT/XQuery (e.g. Docbook TNG stylesheets).
     /// </summary>
-    public SourceLocation? Location { get; init; }
+    private SourceLocation? _location;
+    public SourceLocation? Location { get => _location; init => _location = value; }
+
+    /// <summary>Assigns a location when the planner did not provide a more specific one.</summary>
+    internal void SetLocationIfMissing(SourceLocation? location) => _location ??= location;
 
     /// <summary>
     /// Produces a short, human-readable description of an XDM item's runtime type for

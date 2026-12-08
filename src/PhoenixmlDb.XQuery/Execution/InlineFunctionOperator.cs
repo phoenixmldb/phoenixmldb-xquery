@@ -24,6 +24,7 @@ public sealed class InlineFunctionOperator : PhysicalOperator
 
     public override async IAsyncEnumerable<object?> ExecuteAsync(QueryExecutionContext context)
     {
+        QueryExecutionContext.Trace(context, this);
         await Task.CompletedTask;
         // Create a closure that captures the current scope
         yield return new InlineFunctionItem(Parameters, Body, context, DeclaredReturnType) { DeclaredUpdating = IsUpdating };

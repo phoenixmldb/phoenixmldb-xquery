@@ -20,6 +20,7 @@ public sealed class StringConstructorOperator : PhysicalOperator
 
     public override async IAsyncEnumerable<object?> ExecuteAsync(QueryExecutionContext context)
     {
+        QueryExecutionContext.Trace(context, this);
         var sb = new System.Text.StringBuilder();
         foreach (var part in Parts)
         {

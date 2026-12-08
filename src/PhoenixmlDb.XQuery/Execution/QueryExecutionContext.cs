@@ -370,6 +370,16 @@ public sealed class QueryExecutionContext : Ast.ExecutionContext, IDisposable
     public QueryExecutionLimits Limits { get; }
 
     /// <summary>
+    /// Optional synchronous observer invoked immediately before each physical operator executes.
+    /// Debuggers can block this callback to pause the query at an operator's source location.
+    /// </summary>
+    public Action<PhysicalOperator, QueryExecutionContext>? TraceListener { get; set; }
+
+    /// <summary>Invokes the context's <see cref="TraceListener"/>, if a host installed one.</summary>
+    internal static void Trace(QueryExecutionContext? context, PhysicalOperator op) =>
+        context?.TraceListener?.Invoke(op, context);
+
+    /// <summary>
     /// How many fn:load-xquery-module calls this context is nested inside: 0 for a query's own
     /// context, one more for the context of each module loaded from it.
     /// </summary>

@@ -26,6 +26,7 @@ public sealed class FtContainsOperator : PhysicalOperator
 
     public override async IAsyncEnumerable<object?> ExecuteAsync(QueryExecutionContext context)
     {
+        QueryExecutionContext.Trace(context, this);
         // §4.3 step 1: the embedded expressions and the ignore option are evaluated once, in the
         // dynamic context of the whole expression.
         var values = await FtEvaluatedExpressions.EvaluateAsync(EmbeddedOperators, context).ConfigureAwait(false);

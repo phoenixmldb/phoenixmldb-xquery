@@ -22,6 +22,7 @@ public sealed class InsertOperator : PhysicalOperator
 
     public override async IAsyncEnumerable<object?> ExecuteAsync(QueryExecutionContext context)
     {
+        QueryExecutionContext.Trace(context, this);
         // XQUF 3.0 §5.1. The insertion sequence: an attribute may not follow other content.
         var sourceItems = new List<object?>();
         await foreach (var item in Source.ExecuteGuarded(context))
