@@ -23,6 +23,7 @@ public sealed class ValidateOperator : PhysicalOperator
 
     public override async IAsyncEnumerable<object?> ExecuteAsync(QueryExecutionContext context)
     {
+        context.Trace(this);
         var schemaProvider = context.SchemaProvider
             ?? throw new PhoenixmlDb.XQuery.Functions.XQueryException("XQDY0027",
                 "Validate expression requires a registered ISchemaProvider — " +

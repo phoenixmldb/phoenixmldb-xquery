@@ -19,6 +19,7 @@ public sealed class SequenceOperator : PhysicalOperator
 
     public override async IAsyncEnumerable<object?> ExecuteAsync(QueryExecutionContext context)
     {
+        context.Trace(this);
         foreach (var item in Items)
         {
             context.CancellationToken.ThrowIfCancellationRequested();

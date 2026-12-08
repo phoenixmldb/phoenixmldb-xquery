@@ -24,6 +24,7 @@ public sealed class PartialApplicationOperator : PhysicalOperator
 
     public override async IAsyncEnumerable<object?> ExecuteAsync(QueryExecutionContext context)
     {
+        context.Trace(this);
         // Evaluate fixed arguments eagerly, materializing the full sequence for each slot.
         var fixedValues = new object?[TotalArity];
         var isPlaceholder = new bool[TotalArity];

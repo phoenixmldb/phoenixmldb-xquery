@@ -31,6 +31,7 @@ public sealed class PerNodeStepOperator : PhysicalOperator
 
     public override async IAsyncEnumerable<object?> ExecuteAsync(QueryExecutionContext context)
     {
+        context.Trace(this);
         var results = new List<XdmNode>();
         var seen = new HashSet<(ulong, NodeId)>();
 

@@ -168,7 +168,35 @@ public sealed partial class XdmDocumentStore : INodeBuilder, IDocumentResolver, 
             : File.OpenRead(path);
 
     private PhoenixmlDb.Core.Xml.XIncludeOptions Guarded(PhoenixmlDb.Core.Xml.XIncludeOptions options)
-        => XIncludePolicy is { } policy ? Security.PolicyXIncludeResolver.Guard(options, policy) : options;
+    {
+        if (XIncludePolicy is { } policy)
+            return Security.PolicyXIncludeResolver.Guard(options, policy);
+        if (options.Resolver is not null)
+            return options;
+
+        var roots = DriveInfo.GetDrives()
+            .Where(d => d.IsReady)
+            .Select(d => d.RootDirectory.FullName)
+            .ToArray();
+        return new PhoenixmlDb.Core.Xml.XIncludeOptions
+        {
+            Enabled = options.Enabled,
+            AllowRemote = options.AllowRemote,
+            MaxIncludeDepth = options.MaxIncludeDepth,
+            MaxExpansionDepth = options.MaxExpansionDepth,
+            MaxExpandedNodes = options.MaxExpandedNodes,
+            MaxResourceBytes = options.MaxResourceBytes,
+            MaxResourceRequests = options.MaxResourceRequests,
+            MaxTotalResourceBytes = options.MaxTotalResourceBytes,
+            MaxXPathEvalMilliseconds = options.MaxXPathEvalMilliseconds,
+            Resolver = new PhoenixmlDb.Core.Xml.LocalFileResourceResolver
+            {
+                AllowRemote = options.AllowRemote,
+                AllowedRoots = roots,
+                MaxResourceBytes = options.MaxResourceBytes,
+            },
+        };
+    }
 
     private static readonly System.Xml.XmlReaderSettings XIncludeDomReaderSettings = new()
     {

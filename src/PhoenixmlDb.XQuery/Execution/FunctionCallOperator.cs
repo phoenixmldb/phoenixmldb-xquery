@@ -33,6 +33,7 @@ public sealed class FunctionCallOperator : PhysicalOperator
 
     public override async IAsyncEnumerable<object?> ExecuteAsync(QueryExecutionContext context)
     {
+        context.Trace(this);
         // Phase B source-location wiring: install this call site's location for the
         // duration of the dispatch so any XQueryException raised by the function
         // implementation inherits accurate (module, line, col) info via context.Error().

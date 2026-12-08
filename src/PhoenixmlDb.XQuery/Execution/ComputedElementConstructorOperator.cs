@@ -58,6 +58,7 @@ public sealed class ComputedElementConstructorOperator : PhysicalOperator
 
     public override async IAsyncEnumerable<object?> ExecuteAsync(QueryExecutionContext context)
     {
+        context.Trace(this);
         var name = await EvaluateNameAsync(NameOperator, context, HasLiteralName).ConfigureAwait(false);
 
         var delegateOp = new ElementConstructorOperator

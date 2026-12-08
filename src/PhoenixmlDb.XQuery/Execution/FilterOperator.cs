@@ -26,6 +26,7 @@ public sealed class FilterOperator : PhysicalOperator
 
     public override async IAsyncEnumerable<object?> ExecuteAsync(QueryExecutionContext context)
     {
+        context.Trace(this);
         if (RequiresPositionalAccess)
         {
             // Must materialize for position/last functions

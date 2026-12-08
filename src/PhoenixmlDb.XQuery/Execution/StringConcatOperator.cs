@@ -19,6 +19,7 @@ public sealed class StringConcatOperator : PhysicalOperator
 
     public override async IAsyncEnumerable<object?> ExecuteAsync(QueryExecutionContext context)
     {
+        context.Trace(this);
         var parts = new List<string>();
         foreach (var op in Operands)
         {

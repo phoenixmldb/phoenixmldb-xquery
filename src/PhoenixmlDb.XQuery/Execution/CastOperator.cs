@@ -21,6 +21,7 @@ public sealed class CastOperator : PhysicalOperator
 
     public override async IAsyncEnumerable<object?> ExecuteAsync(QueryExecutionContext context)
     {
+        context.Trace(this);
         // XQuery 3.1 §19.1: cast expression operand must be a singleton (or empty with ?)
         object? value = null;
         int count = 0;

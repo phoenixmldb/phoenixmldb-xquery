@@ -92,8 +92,15 @@ public sealed class QueryOptimizer
     internal PhysicalOperator CreatePhysicalPlan(XQueryExpression expression, OptimizationContext context)
         // The left operand of a chain of operators is one level deeper than the whole.
         => Execution.StackGuard.HasRoom()
-            ? CreatePhysicalPlanOnStack(expression, context)
-            : Execution.StackGuard.OnNewStack(() => CreatePhysicalPlanOnStack(expression, context));
+            ? WithLocation(CreatePhysicalPlanOnStack(expression, context), expression.Location)
+            : Execution.StackGuard.OnNewStack(
+                () => WithLocation(CreatePhysicalPlanOnStack(expression, context), expression.Location));
+
+    private static PhysicalOperator WithLocation(PhysicalOperator plan, SourceLocation? location)
+    {
+        plan.SetLocationIfMissing(location);
+        return plan;
+    }
 
     private PhysicalOperator CreatePhysicalPlanOnStack(XQueryExpression expression, OptimizationContext context)
     {

@@ -35,6 +35,7 @@ public sealed class VariableDeclarationOperator : PhysicalOperator
 
     public override async IAsyncEnumerable<object?> ExecuteAsync(QueryExecutionContext context)
     {
+        context.Trace(this);
         // For external variables, check if a binding was provided before falling back to the default.
         if (IsExternal && context.TryGetExternalVariable(VariableName, out var externalValue))
         {

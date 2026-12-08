@@ -21,6 +21,7 @@ public sealed class TreatOperator : PhysicalOperator
 
     public override async IAsyncEnumerable<object?> ExecuteAsync(QueryExecutionContext context)
     {
+        context.Trace(this);
         var items = new List<object?>();
         await foreach (var item in Operand.ExecuteGuarded(context))
             items.Add(item);

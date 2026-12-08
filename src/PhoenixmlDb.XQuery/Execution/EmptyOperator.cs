@@ -17,6 +17,7 @@ public sealed class EmptyOperator : PhysicalOperator
 {
     public override async IAsyncEnumerable<object?> ExecuteAsync(QueryExecutionContext context)
     {
+        context.Trace(this);
         await Task.CompletedTask;
         yield break;
     }

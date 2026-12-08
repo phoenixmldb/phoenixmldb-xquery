@@ -19,6 +19,7 @@ public sealed class DocumentRootOperator : PhysicalOperator
 
     public override async IAsyncEnumerable<object?> ExecuteAsync(QueryExecutionContext context)
     {
+        context.Trace(this);
         await Task.CompletedTask;
 
         // XPath semantics: "/" means the root of the context item's tree

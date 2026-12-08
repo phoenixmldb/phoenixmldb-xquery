@@ -19,6 +19,7 @@ public sealed class MapConstructorOperator : PhysicalOperator
 
     public override async IAsyncEnumerable<object?> ExecuteAsync(QueryExecutionContext context)
     {
+        context.Trace(this);
         var map = new OrderedXdmMap(XdmMapKeyComparer.Instance);
         foreach (var entry in Entries)
         {

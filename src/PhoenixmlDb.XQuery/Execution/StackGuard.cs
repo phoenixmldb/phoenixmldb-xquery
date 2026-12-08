@@ -77,7 +77,10 @@ internal static class StackGuard
                 ? op.ExecuteAsync(context)
                 : ShedsTrace(op.ExecuteAsync(context));
         if (OnNewStack(() => PhysicalOperator.CanEvaluateSync(op)))
+        {
+            context.Trace(op);
             return ItemsOf(OnNewStack(() => op.EvaluateSync(context)));
+        }
         throw TooDeep();
     }
 
@@ -140,7 +143,10 @@ internal static class StackGuard
 
     /// <summary>The synchronous evaluation of an operand, on a new stack where the stack runs low.</summary>
     internal static object? EvaluateSyncGuarded(this PhysicalOperator op, QueryExecutionContext context)
-        => HasRoom() ? op.EvaluateSync(context) : OnNewStack(() => op.EvaluateSync(context));
+    {
+        context.Trace(op);
+        return HasRoom() ? op.EvaluateSync(context) : OnNewStack(() => op.EvaluateSync(context));
+    }
 
     /// <summary>Whether an operand supports synchronous evaluation, on a new stack where the stack runs low.</summary>
     internal static bool SupportsSyncGuarded(this PhysicalOperator op)

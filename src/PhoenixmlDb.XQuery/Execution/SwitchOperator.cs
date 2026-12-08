@@ -21,6 +21,7 @@ public sealed class SwitchOperator : PhysicalOperator
 
     public override async IAsyncEnumerable<object?> ExecuteAsync(QueryExecutionContext context)
     {
+        context.Trace(this);
         object? operandVal = null;
         int operandCount = 0;
         await foreach (var item in Operand.ExecuteGuarded(context))
