@@ -24,7 +24,8 @@ public sealed class PolicyXmlResolverLocationTests : IDisposable
         File.WriteAllText(Path.Combine(_dir, "b%20c.txt"), "text b-percent-c");
         File.WriteAllText(Path.Combine(_dir, "d.txt"), "text d");
         File.WriteAllText(Path.Combine(_dir, "e.txt"), "text e");
-        File.WriteAllText(Path.Combine(_dir, "e.txt?x"), "text e-question-x");
+        // "?" is not allowed in a Windows file name.
+        if (!OperatingSystem.IsWindows()) File.WriteAllText(Path.Combine(_dir, "e.txt?x"), "text e-question-x");
         File.WriteAllText(Path.Combine(_dir, "e.txt#x"), "text e-hash-x");
         File.WriteAllText(Path.Combine(_dir, "f.txt"), "text f");
     }
@@ -115,7 +116,10 @@ public sealed class PolicyXmlResolverLocationTests : IDisposable
     {
         var resolver = new PolicyXmlResolver(Policy(new Recorder(false), files: true));
         var folder = new Uri(_dir + "/");
-        string[] names = ["b c.txt", "b%20c.txt", "s/../d.txt", "e.txt#x", "e.txt?x", "file:" + _dir + "/f.txt", "file://" + _dir + "/f.txt"];
+        // On Windows there is no file "e.txt?x", and a file URI is file:///C:/...: "file:" + a C:\ path is not one.
+        string[] names = OperatingSystem.IsWindows()
+            ? ["b c.txt", "b%20c.txt", "s/../d.txt", "e.txt#x", new Uri(Path.Combine(_dir, "f.txt")).AbsoluteUri]
+            : ["b c.txt", "b%20c.txt", "s/../d.txt", "e.txt#x", "e.txt?x", "file:" + _dir + "/f.txt", "file://" + _dir + "/f.txt"];
         var rows = new List<string>();
         var differ = 0;
         foreach (var name in names)

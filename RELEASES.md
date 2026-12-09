@@ -149,6 +149,8 @@ Upgrade PhoenixmlDb.Core, PhoenixmlDb.XQuery and PhoenixmlDb.Xslt together.
 ### Known issues
 
 - `fn:transform` with the delivery format `document` can return a string.
+- With PhoenixmlDb.Xslt 3.2.0, the order between trees built in one transformation can differ; use
+  PhoenixmlDb.Xslt 3.3.0.
 
 ## 3.2.0 — 2026-11-18
 
