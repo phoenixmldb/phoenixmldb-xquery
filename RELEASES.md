@@ -154,6 +154,12 @@ Upgrade PhoenixmlDb.Core, PhoenixmlDb.XQuery and PhoenixmlDb.Xslt together.
 - With PhoenixmlDb.Xslt 3.2.0, the order between trees built in one transformation can differ; use
   PhoenixmlDb.Xslt 3.3.0.
 
+### `xquery` CLI (ships on `cli-v3.3.0`)
+
+- Runs on **PhoenixmlDb.XQuery 3.3.0**, **PhoenixmlDb.Xslt 3.3.0** and **PhoenixmlDb.Core 2.8.1**,
+  so it includes the changes above, and `fn:transform` from a query gets the 3.3.0 XSLT engine.
+- `--xinclude-root <directory>` (see Added).
+
 ## 3.2.0 — 2026-11-18
 
 Full text by XQuery and XPath Full Text 3.0, with no Lucene dependency; directory collections; two
