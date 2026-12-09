@@ -63,9 +63,14 @@ public sealed class ParseHtmlFunction : XQueryFunction
                     "normally. Pre-parse the markup, or use fn:parse-xml on well-formed input.");
             }
 
-            // Return the parsed document as a LINQ XDocument for downstream processing
-            return ValueTask.FromResult<object?>(
-                System.Xml.Linq.XDocument.Parse(doc.OuterXml));
+            // An XDM document node made in the query's store, as fn:parse-xml makes it; with no store
+            // that builds nodes, phx:XPDY9004. It returned a LINQ XDocument, which is not an XDM item.
+            var builder = NodeConstruction.RequireBuilder(context, "fn:parse-html", "document node");
+            var xdmDoc = ParseXmlFunction.ConvertToXdm(doc, builder, documentUri: null,
+                (context as QueryExecutionContext)?.CancellationToken ?? default);
+            xdmDoc.DocumentUri = null;
+            xdmDoc.BaseUri = context.StaticBaseUri;
+            return ValueTask.FromResult<object?>(xdmDoc);
         }
         catch (System.Xml.XmlException)
         {

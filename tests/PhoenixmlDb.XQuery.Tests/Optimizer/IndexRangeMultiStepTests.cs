@@ -14,6 +14,10 @@ public sealed class IndexRangeMultiStepTests
         public Func<ContainerId, IReadOnlyList<string>, string, IndexCoverage?>? Fn;
         public IndexCoverage? LookupValueIndex(ContainerId c, IReadOnlyList<string> elementPath, string attr, IndexPredicate predicate)
             => Fn?.Invoke(c, elementPath, attr);
+
+        // The planner asks with namespaces; these tests use names in no namespace.
+        public IndexCoverage? LookupValueIndex(ContainerId c, IReadOnlyList<IndexPathStep> elementPath, IndexPathStep attribute, IndexPredicate predicate)
+            => Fn?.Invoke(c, elementPath.Select(s => s.LocalName).ToList(), attribute.LocalName);
     }
 
     private static PathExpression BuildPredicatePath(string elem, string attr, BinaryOperator op, string literal, bool attrOnLeft = true)

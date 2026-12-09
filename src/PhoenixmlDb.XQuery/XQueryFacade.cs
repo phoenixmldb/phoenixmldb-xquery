@@ -499,7 +499,9 @@ public sealed class XQueryFacade
         {
             try
             {
-                hostXml = Security.ResourceGate.HostContent(resourcePolicy, resolved.AbsoluteUri, null, Security.ResourceAccessKind.ReadDocument)?.ReadText();
+                // Who asks: the query, at the location the host gave for it (ResourceRequest.ModuleUri).
+                var caller = Security.ResourceGate.Caller(staticBaseUri?.AbsoluteUri, staticBaseUri?.AbsoluteUri);
+                hostXml = Security.ResourceGate.HostContent(resourcePolicy, resolved.AbsoluteUri, caller, Security.ResourceAccessKind.ReadDocument)?.ReadText();
                 if (hostXml is null)
                     resolved = resourcePolicy.Authorize(resolved.AbsoluteUri, Security.ResourceAccessKind.ReadDocument);
             }

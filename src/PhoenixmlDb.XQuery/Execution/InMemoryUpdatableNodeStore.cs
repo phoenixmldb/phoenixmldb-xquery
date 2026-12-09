@@ -116,8 +116,42 @@ public sealed class InMemoryUpdatableNodeStore : IUpdatableNodeStore, INodeBuild
 
     private XdmNode.XdmStringValueResolver? _stringValueResolver;
 
+    // The store the copies were registered in after the modify clause (HandOver), or null.
+    private XdmDocumentStore? _owner;
+
+    /// <summary>
+    /// After the copies are registered in <paramref name="owner"/>, their text is read from it: a
+    /// later update changes them there, not here. Only when <paramref name="owner"/> holds each of
+    /// this store's nodes as the same object; <see cref="XdmDocumentStore.RegisterNode"/> puts each
+    /// node under its id, so it does.
+    /// </summary>
+    internal bool HandOver(XdmDocumentStore owner)
+    {
+        foreach (var node in _nodes.Values)
+        {
+            if (!ReferenceEquals(owner.GetNode(node.Id), node))
+                return false;
+        }
+        _owner = owner;
+        return true;
+    }
+
+    /// <summary>
+    /// Drops this store's nodes and lists after <see cref="HandOver"/>, when nothing reads them:
+    /// each copy's resolver kept the whole store.
+    /// </summary>
+    internal void ReleaseAfterHandOver()
+    {
+        if (_owner is null)
+            return;
+        _nodes.Clear();
+        _childrenOverrides.Clear();
+    }
+
     private string ComputeStringValue(XdmNode node)
     {
+        if (_owner is { } owner)
+            return TextInOwner(node, owner);
         var sb = new StringBuilder();
         var pending = new Stack<NodeId>();
         PushChildren(node.Id);
@@ -146,6 +180,54 @@ public sealed class InMemoryUpdatableNodeStore : IUpdatableNodeStore, INodeBuild
         void PushChildren(NodeId id)
         {
             var children = GetChildren(id);
+            for (var i = children.Count - 1; i >= 0; i--)
+                pending.Push(children[i]);
+        }
+    }
+
+    /// <summary>
+    /// The text of <paramref name="node"/> from the current tree of the store that holds it. An
+    /// object an update has since replaced reads the current node's text; a deleted node, which
+    /// that store no longer holds, reads the children its own object names.
+    /// </summary>
+    private string TextInOwner(XdmNode node, XdmDocumentStore owner)
+    {
+        var sb = new StringBuilder();
+        var seen = new HashSet<NodeId> { node.Id };
+        var pending = new Stack<NodeId>();
+        PushAll((owner.GetNode(node.Id) ?? node) switch
+        {
+            XdmElement e => e.Children,
+            XdmDocument d => d.Children,
+            _ => Array.Empty<NodeId>(),
+        });
+        while (pending.Count > 0)
+        {
+            var id = pending.Pop();
+            if (!seen.Add(id))
+                continue;
+            switch (owner.GetNode(id))
+            {
+                case XdmText text:
+                    sb.Append(text.Value);
+                    break;
+                // Not a cached value: an update in the other store clears it only on the current
+                // object of each changed node.
+                case XdmElement e when e.StringValueResolver == StringValueResolver:
+                    PushAll(e.Children);
+                    break;
+                case XdmElement e:
+                    sb.Append(e.StringValue);
+                    break;
+                // No node: a child of a deleted node that was itself deleted later. The store
+                // removes a deleted node's id from its parent's list, except when the parent is
+                // deleted already (it holds no list for it then).
+            }
+        }
+        return sb.ToString();
+
+        void PushAll(IReadOnlyList<NodeId> children)
+        {
             for (var i = children.Count - 1; i >= 0; i--)
                 pending.Push(children[i]);
         }

@@ -47,16 +47,7 @@ public sealed class ConstantFolder : XQueryExpressionRewriter
                 return new DecimalLiteral { Value = decimalResult, Location = expr.Location };
             }
 
-            var result = expr.Operator switch
-            {
-                BinaryOperator.Add => lv + rv,
-                BinaryOperator.Subtract => lv - rv,
-                BinaryOperator.Multiply => lv * rv,
-                BinaryOperator.IntegerDivide when rv != 0 => lv / rv,
-                BinaryOperator.Modulo when rv != 0 => lv % rv,
-                _ => (long?)null
-            };
-
+            var result = FoldInteger(expr.Operator, lv, rv);
             if (result.HasValue)
             {
                 return new IntegerLiteral { Value = result.Value, Location = expr.Location };
@@ -147,6 +138,32 @@ public sealed class ConstantFolder : XQueryExpressionRewriter
         };
     }
 
+    /// <summary>
+    /// The long that <paramref name="op"/> gives for two long literals, or <c>null</c> when it is not
+    /// folded: a result outside the long range (the expression is left to run time, which gives the
+    /// xs:integer), long.MinValue idiv or mod -1, and a zero divisor. The sums, differences and
+    /// products were computed unchecked: 9223372036854775807 + 1 was -9223372036854775808.
+    /// </summary>
+    private static long? FoldInteger(BinaryOperator op, long lv, long rv)
+    {
+        try
+        {
+            return op switch
+            {
+                BinaryOperator.Add => checked(lv + rv),
+                BinaryOperator.Subtract => checked(lv - rv),
+                BinaryOperator.Multiply => checked(lv * rv),
+                BinaryOperator.IntegerDivide when rv != 0 && !(lv == long.MinValue && rv == -1) => lv / rv,
+                BinaryOperator.Modulo when rv != 0 && !(lv == long.MinValue && rv == -1) => lv % rv,
+                _ => null
+            };
+        }
+        catch (OverflowException)
+        {
+            return null;
+        }
+    }
+
     public override XQueryExpression VisitUnaryExpression(UnaryExpression expr)
     {
         var operand = Rewrite(expr.Operand);
@@ -159,7 +176,10 @@ public sealed class ConstantFolder : XQueryExpressionRewriter
                 // In backward-compatible mode (XPath 1.0), all numeric literals are doubles
                 if (BackwardsCompatible && (li.Value is long or int))
                     return new DoubleLiteral { Value = -Convert.ToDouble(li.Value), Location = expr.Location };
-                object negated = li.Value is long lv ? (object)(-lv)
+                // The negation of long.MinValue is outside the long range: it is the BigInteger
+                // 9223372036854775808. It wrapped to long.MinValue.
+                object negated = li.Value is long.MinValue ? (object)(-(System.Numerics.BigInteger)long.MinValue)
+                    : li.Value is long lv ? (object)(-lv)
                     : li.Value is int iv ? (object)(-(long)iv)
                     : -(System.Numerics.BigInteger)li.Value;
                 return new IntegerLiteral { Value = negated, Location = expr.Location };

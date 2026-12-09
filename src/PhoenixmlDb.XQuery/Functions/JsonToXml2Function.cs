@@ -30,9 +30,7 @@ public sealed class JsonToXml2Function : XQueryFunction
         if (jsonText is null)
             return ValueTask.FromResult<object?>(null);
 
-        var builder = context.NodeStore as INodeBuilder;
-        if (builder is null)
-            throw context.Error("FOJS0001", "json-to-xml requires a node builder");
+        var builder = Execution.NodeConstruction.RequireBuilder(context, "fn:json-to-xml", "element node");
 
         // Parse options map
         var liberal = false;

@@ -1,4 +1,5 @@
 using PhoenixmlDb.Core;
+using PhoenixmlDb.Xdm.Nodes;
 
 namespace PhoenixmlDb.XQuery.Execution;
 
@@ -34,8 +35,33 @@ public sealed class IndexLookupOperator : PhysicalOperator
     /// </summary>
     public Func<string, object, QueryExecutionContext, IAsyncEnumerable<object?>>? LookupAsync { get; init; }
 
+    /// <summary>
+    /// The element steps of the path that the planner matched, root first, each with its namespace URI.
+    /// When it and <see cref="ExpectedAttribute"/> are set, every item that the index returns must be an
+    /// element that the path selects: its name, the names of its ancestors up to a document node, and
+    /// an attribute with the name of <see cref="ExpectedAttribute"/>. Any other item is
+    /// <c>phx:XPDY9003</c>, raised before the item is returned, so it is never a result or an update
+    /// target. When neither is set (an operator that a host makes), nothing is checked; setting only
+    /// one of them is an <see cref="ArgumentException"/> when the lookup starts.
+    /// </summary>
+    public IReadOnlyList<Optimizer.IndexPathStep>? ExpectedElementPath { get; init; }
+
+    /// <summary>
+    /// The attribute of the path that the planner matched, with its namespace URI (see
+    /// <see cref="ExpectedElementPath"/>).
+    /// </summary>
+    public Optimizer.IndexPathStep? ExpectedAttribute { get; init; }
+
     public override async IAsyncEnumerable<object?> ExecuteAsync(QueryExecutionContext context)
     {
+        if ((ExpectedElementPath is null) != (ExpectedAttribute is null))
+        {
+            throw new ArgumentException(
+                $"The index lookup on '{IndexName}' has only one of ExpectedElementPath and ExpectedAttribute; "
+                + "set both to check the nodes that the index returns, or neither.",
+                ExpectedElementPath is null ? nameof(ExpectedElementPath) : nameof(ExpectedAttribute));
+        }
+
         QueryExecutionContext.Trace(context, this);
         // A predicate slot may carry a VariableComparand sentinel (when the
         // optimizer recognized `@attr = $var`) instead of a plan-time literal.
@@ -67,7 +93,82 @@ public sealed class IndexLookupOperator : PhysicalOperator
         }
 
         await foreach (var item in stream)
+        {
+            if (ExpectedElementPath is { } path && ExpectedAttribute is { } attribute && !IsSelected(item, path, attribute, context))
+            {
+                throw new XQueryRuntimeException("XPDY9003",
+                    $"The index '{IndexName}' returned {Describe(item)}, which the path {PathText(path, attribute)} "
+                    + "does not select; nothing was changed")
+                {
+                    ErrorNamespaceUri = PendingUpdateApplicator.PhxErrorNamespace,
+                    ErrorPrefix = "phx",
+                };
+            }
             yield return item;
+        }
+    }
+
+    /// <summary>
+    /// True when <paramref name="item"/> is an element that <paramref name="path"/> and
+    /// <paramref name="attributeName"/> select: the last element step's name, the earlier steps' names on
+    /// its ancestors with a document node above the first, and an attribute named
+    /// <paramref name="attributeName"/>. The parent of a node is the one its store lists it under when
+    /// its Parent is not set (<see cref="UpdateTargets.ParentOf"/>; a host can build a tree that way).
+    /// </summary>
+    private static bool IsSelected(object? item, IReadOnlyList<Optimizer.IndexPathStep> path, Optimizer.IndexPathStep attributeName,
+        QueryExecutionContext context)
+    {
+        if (item is not XdmElement element || path.Count == 0)
+            return false;
+        var hasAttribute = false;
+        foreach (var id in element.Attributes)
+        {
+            if (context.LoadNode(element, id) is XdmAttribute a && HasName(a, a.Namespace, a.LocalName, attributeName, context))
+            {
+                hasAttribute = true;
+                break;
+            }
+        }
+        if (!hasAttribute)
+            return false;
+        XdmNode current = element;
+        for (var i = path.Count - 1; i >= 0; i--)
+        {
+            if (current is not XdmElement e || !HasName(e, e.Namespace, e.LocalName, path[i], context))
+                return false;
+            if (UpdateTargets.ParentOf(current, context) is not { } parent)
+                return false;
+            current = parent;
+        }
+        return current is XdmDocument;
+    }
+
+    /// <summary>
+    /// True when the name (<paramref name="ns"/>, <paramref name="localName"/>) is <paramref name="step"/>'s.
+    /// No namespace is NamespaceId.None on the node and null or "" in the step; a namespace id that the
+    /// node's store does not know matches no step.
+    /// </summary>
+    private static bool HasName(XdmNode node, NamespaceId ns, string localName, Optimizer.IndexPathStep step, QueryExecutionContext context)
+    {
+        if (localName != step.LocalName)
+            return false;
+        var expected = step.NamespaceUri ?? "";
+        var actual = ns == NamespaceId.None ? "" : context.NamespaceUriOf(node, ns);
+        return actual is not null && actual == expected;
+    }
+
+    private static string Describe(object? item) => item switch
+    {
+        XdmNode n => $"node {n.Id.Value} ({n.NodeKind} node)",
+        null => "an empty item",
+        _ => $"a {item.GetType().Name}",
+    };
+
+    private static string PathText(IReadOnlyList<Optimizer.IndexPathStep> path, Optimizer.IndexPathStep attribute)
+    {
+        static string Name(Optimizer.IndexPathStep s) => s.NamespaceUri is null ? s.LocalName : $"Q{{{s.NamespaceUri}}}{s.LocalName}";
+        var steps = string.Concat(path.Select(s => "/" + Name(s)));
+        return $"{steps}[@{Name(attribute)}]";
     }
 
     /// <summary>

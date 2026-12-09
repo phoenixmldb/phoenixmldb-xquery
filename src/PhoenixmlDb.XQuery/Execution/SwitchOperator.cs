@@ -33,7 +33,9 @@ public sealed class SwitchOperator : PhysicalOperator
                     "Switch operand must be a single atomic value, got a sequence");
         }
         // Atomize the operand
-        operandVal = QueryExecutionContext.Atomize(operandVal);
+        // With the query's nodes, as `=` and data() atomize: an element with no string value of its own
+        // reads its text descendants there.
+        operandVal = context.AtomizeWithNodes(operandVal);
 
         foreach (var @case in Cases)
         {
@@ -50,7 +52,7 @@ public sealed class SwitchOperator : PhysicalOperator
                             "Switch case operand must be a single atomic value, got a sequence");
                 }
                 // Atomize the case value
-                caseVal = QueryExecutionContext.Atomize(caseVal);
+                caseVal = context.AtomizeWithNodes(caseVal);
 
                 // Per XQuery 3.1 §3.14: switch comparison uses eq semantics
                 // except NaN matches NaN and () matches ()

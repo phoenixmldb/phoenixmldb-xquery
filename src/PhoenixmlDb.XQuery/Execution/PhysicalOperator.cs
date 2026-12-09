@@ -89,13 +89,14 @@ public abstract class PhysicalOperator
     /// </summary>
     public long EstimatedCardinality { get; init; }
 
+    private SourceLocation? _location;
+
     /// <summary>
     /// Source location of the AST node this operator was generated from, or <c>null</c>
     /// when not populated by the optimizer. Used to enrich runtime
     /// <see cref="Functions.XQueryException"/>s with module/line/column info so users can
     /// pinpoint errors in multi-module XSLT/XQuery (e.g. Docbook TNG stylesheets).
     /// </summary>
-    private SourceLocation? _location;
     public SourceLocation? Location { get => _location; init => _location = value; }
 
     /// <summary>Assigns a location when the planner did not provide a more specific one.</summary>

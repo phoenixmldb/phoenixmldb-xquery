@@ -40,9 +40,8 @@ public sealed class ParseXmlFunction : XQueryFunction
                 xdmDoc.BaseUri = context.StaticBaseUri;
                 return ValueTask.FromResult<object?>(xdmDoc);
             }
-            // Fallback to LINQ XDocument when no node builder available
-            var doc = System.Xml.Linq.XDocument.Parse(xmlStr);
-            return ValueTask.FromResult<object?>(doc);
+            // No store that builds nodes: phx:XPDY9004. It returned a LINQ XDocument, which is not an XDM item.
+            throw Execution.NodeConstruction.NoBuilder(context, "fn:parse-xml", "document node");
         }
         catch (XmlException ex)
         {
@@ -452,7 +451,7 @@ public sealed class ParseXmlFragmentFunction : XQueryFunction
                 builder.RegisterNode(emptyDoc);
                 return ValueTask.FromResult<object?>(emptyDoc);
             }
-            return ValueTask.FromResult<object?>(new System.Xml.Linq.XDocument());
+            throw Execution.NodeConstruction.NoBuilder(context, "fn:parse-xml-fragment", "document node");
         }
         // Validate text declaration and DOCTYPE constraints per XPath F&O §14.9.2:
         // - A text declaration (<?xml ...?>) MUST contain encoding; standalone is disallowed
@@ -535,13 +534,8 @@ public sealed class ParseXmlFragmentFunction : XQueryFunction
                     return ValueTask.FromResult<object?>(newDoc);
                 }
             }
-            // Fallback to LINQ XDocument when no node builder available
-            var wrapped = $"<_r>{xmlStr}</_r>";
-            var tempDoc = System.Xml.Linq.XDocument.Parse(wrapped);
-            var doc = new System.Xml.Linq.XDocument();
-            foreach (var node in tempDoc.Root!.Nodes())
-                doc.Add(node);
-            return ValueTask.FromResult<object?>(doc);
+            // No store that builds nodes: phx:XPDY9004. It returned a LINQ XDocument, which is not an XDM item.
+            throw Execution.NodeConstruction.NoBuilder(context, "fn:parse-xml-fragment", "document node");
         }
         catch (XmlException ex)
         {

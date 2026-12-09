@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using PhoenixmlDb.Core;
 using PhoenixmlDb.Xdm;
 using PhoenixmlDb.Xdm.Nodes;
@@ -30,10 +31,28 @@ internal static class ForeignTreeImporter
     /// have is left out, or with <paramref name="requireChildren"/>, is an error (FODC0002).
     /// </summary>
     internal static XdmNode ImportIfForeign(XdmNode source, INodeBuilder target, bool requireChildren = false)
+        => IsForeign(source, target, out var from) ? Import(source, from, target, requireChildren) : source;
+
+    /// <summary>
+    /// The import of <paramref name="source"/>, when it is from another store than
+    /// <paramref name="home"/>, for a caller that copies it once more; otherwise null. It is made
+    /// in <paramref name="staging"/>, not in <paramref name="home"/>, where it would stay after
+    /// that copy. The staging store, made for the first import, has the ids and the namespace ids
+    /// of <paramref name="home"/>. A child that the source's store does not have is left out.
+    /// </summary>
+    internal static XdmNode? StageIfForeign(XdmNode source, INodeBuilder home, ref InMemoryUpdatableNodeStore? staging)
     {
-        if (source.Store is not { } from || ReferenceEquals(from, target))
-            return source;
-        return Import(source, from, target, requireChildren);
+        if (!IsForeign(source, home, out var from))
+            return null;
+        staging ??= new InMemoryUpdatableNodeStore(home);
+        return Import(source, from, staging, requireChildren: false);
+    }
+
+    /// <summary>Whether a store other than <paramref name="home"/> holds <paramref name="node"/>.</summary>
+    private static bool IsForeign(XdmNode node, INodeBuilder home, [NotNullWhen(true)] out IXdmNodeStore? from)
+    {
+        from = node.Store;
+        return from is not null && !ReferenceEquals(from, home);
     }
 
     /// <summary>
@@ -42,9 +61,9 @@ internal static class ForeignTreeImporter
     /// keeps its id.
     /// </summary>
     internal static NamespaceId NamespaceInTarget(XdmAttribute attribute, INodeBuilder target)
-        => attribute.Store is not { } from || ReferenceEquals(from, target)
-            ? attribute.Namespace
-            : MapNamespace(attribute.Namespace, attribute.Id, from, target);
+        => IsForeign(attribute, target, out var from)
+            ? MapNamespace(attribute.Namespace, attribute.Id, from, target)
+            : attribute.Namespace;
 
     private static NamespaceId MapNamespace(NamespaceId id, NodeId node, IXdmNodeStore from, INodeBuilder to)
     {
@@ -75,7 +94,8 @@ internal static class ForeignTreeImporter
             return list;
         }
 
-        // The root's in-scope namespaces: nearest declaration of each prefix wins.
+        // The root's in-scope namespaces: nearest declaration of each prefix wins. One that a
+        // nearer declaration hides is not mapped: the source's store need not know its id.
         IReadOnlyList<NamespaceBinding> InScope(XdmElement element)
         {
             var seen = new Dictionary<string, NamespaceBinding>(StringComparer.Ordinal);
@@ -85,7 +105,10 @@ internal static class ForeignTreeImporter
                 if (cursor is XdmElement e && e.NamespaceDeclarations != null)
                 {
                     foreach (var b in e.NamespaceDeclarations)
-                        seen.TryAdd(b.Prefix, new NamespaceBinding(b.Prefix, Map(b.Namespace)));
+                    {
+                        if (!seen.ContainsKey(b.Prefix))
+                            seen[b.Prefix] = new NamespaceBinding(b.Prefix, Map(b.Namespace));
+                    }
                 }
                 cursor = cursor.Parent is { } p && p != NodeId.None ? from.GetNode(p) : null;
             }

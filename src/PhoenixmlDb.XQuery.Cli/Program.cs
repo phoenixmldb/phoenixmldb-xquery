@@ -93,6 +93,24 @@ if (options.OutputMethodError is { } badMethod)
     return 1;
 }
 
+// --xinclude-root: the folders whose files XInclude may read, as full paths. Each must exist.
+var xIncludeRoots = new List<string>();
+if (options.XIncludeRootMissing)
+{
+    await Console.Error.WriteLineAsync("Error: --xinclude-root takes a folder").ConfigureAwait(true);
+    return 1;
+}
+foreach (var root in options.XIncludeRoots)
+{
+    var fullRoot = string.IsNullOrWhiteSpace(root) ? null : Path.GetFullPath(root);
+    if (fullRoot is null || !Directory.Exists(fullRoot))
+    {
+        await Console.Error.WriteLineAsync($"Error: --xinclude-root: folder not found: '{root}'").ConfigureAwait(true);
+        return 1;
+    }
+    xIncludeRoots.Add(fullRoot);
+}
+
 try
 {
     var totalSw = Stopwatch.StartNew();
@@ -124,6 +142,16 @@ try
     // Set up the document environment
     var loadSw = Stopwatch.StartNew();
     var env = new DocumentEnvironment();
+    // XInclude in the XML documents the store reads (the sources and fn:doc): only with
+    // --xinclude-root, and only below those folders.
+    if (xIncludeRoots.Count > 0)
+    {
+        env.Store.XInclude = new PhoenixmlDb.Core.Xml.XIncludeOptions
+        {
+            Enabled = true,
+            Resolver = new PhoenixmlDb.Core.Xml.LocalFileResourceResolver { AllowedRoots = xIncludeRoots },
+        };
+    }
     // The first source: a document, or the map or array of a JSON source.
     object? contextDocument = null;
 
@@ -572,6 +600,9 @@ static void PrintUsage()
                              Let fn:put write files in this directory (and below
                              it, after links are resolved). Repeat for more than
                              one. Without it fn:put is refused.
+          --xinclude-root <directory>
+                             Turn on XInclude; read local included files only
+                             below <directory>. Repeatable.
           -v, --verbose      Show detailed error information
           -h, --help         Show this help message
           --version          Show version information
@@ -633,6 +664,10 @@ file sealed class CliOptions
     public List<(string Name, string Value)> Parameters { get; init; } = [];
     /// <summary>The directories <c>--allow-write</c> names: fn:put may write in them, nowhere else.</summary>
     public List<string> AllowWrite { get; init; } = [];
+    /// <summary><c>--xinclude-root</c>, repeatable: the folders whose files XInclude may read. Empty: XInclude is off.</summary>
+    public List<string> XIncludeRoots { get; init; } = [];
+    /// <summary>True if <c>--xinclude-root</c> was the last argument, with no folder.</summary>
+    public bool XIncludeRootMissing { get; init; }
     /// <summary>
     /// Cap on items materialised into a single in-memory collection. The default
     /// 2,000,000 fits well within process memory for typical query results but
@@ -683,6 +718,8 @@ file sealed class CliOptions
         var expectingMaxResults = false;
         var expectingAllowWrite = false;
         var allowWrite = new List<string>();
+        var expectingXIncludeRoot = false;
+        var xIncludeRoots = new List<string>();
         int? maxResultItems = null;
         var parameters = new List<(string Name, string Value)>();
 
@@ -722,6 +759,13 @@ file sealed class CliOptions
             {
                 allowWrite.Add(arg);
                 expectingAllowWrite = false;
+                continue;
+            }
+
+            if (expectingXIncludeRoot)
+            {
+                xIncludeRoots.Add(arg);
+                expectingXIncludeRoot = false;
                 continue;
             }
 
@@ -809,6 +853,9 @@ file sealed class CliOptions
                 case "--allow-write":
                     expectingAllowWrite = true;
                     break;
+                case "--xinclude-root":
+                    expectingXIncludeRoot = true;
+                    break;
                 default:
                     if (arg.StartsWith("--allow-write=", StringComparison.Ordinal))
                         allowWrite.Add(arg["--allow-write=".Length..]);
@@ -860,6 +907,8 @@ file sealed class CliOptions
             Verbose = verbose,
             Parameters = parameters,
             AllowWrite = allowWrite,
+            XIncludeRoots = xIncludeRoots,
+            XIncludeRootMissing = expectingXIncludeRoot,
             MaxResultItems = maxResultItems,
             InputValidation = inputValidation,
             InvalidValidation = expectingValidation ? "" : invalidValidation,

@@ -25,9 +25,18 @@ public sealed class BaseUriFunction : XQueryFunction
             return ValueTask.FromResult<object?>(null);
 
         var nodeProvider = (context as Execution.QueryExecutionContext)?.NodeProvider;
-        var uri = ComputeBaseUri(node, nodeProvider);
+        var uri = ComputeBaseUriInOwnStore(node, nodeProvider);
         return ValueTask.FromResult<object?>(uri != null ? new XsAnyUri(uri) : null);
     }
+
+    /// <summary>
+    /// <see cref="ComputeBaseUri"/> with the ancestors and attributes of a stored node read in the
+    /// node's own store (one tree never mixes stores); a node no store holds uses
+    /// <paramref name="nodeProvider"/>. fn:base-uri read them in the query's provider, which has
+    /// other nodes under the same ids, and with no provider an element had no base URI.
+    /// </summary>
+    internal static string? ComputeBaseUriInOwnStore(XdmNode node, INodeProvider? nodeProvider)
+        => ComputeBaseUri(node, node.Store is null ? nodeProvider : Execution.NodeNamespaces.StoreOf(node, null));
 
     /// <summary>
     /// Computes the base URI for a node by walking up the ancestor chain.

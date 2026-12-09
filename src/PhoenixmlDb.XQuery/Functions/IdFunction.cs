@@ -28,21 +28,39 @@ public sealed class IdFunction : XQueryFunction
         IReadOnlyList<object?> arguments,
         Ast.ExecutionContext context)
     {
-        var store = context.NodeStore;
         var contextItem = context.ContextItem;
         // The node a lookup is relative to must be a node: an atomic context item is XPTY0004
         // (F&O 3.1 §14.5.2). FODC0001 is for a node whose tree has no document root (QT3 fn-id-2).
         if (contextItem is not null and not XdmNode)
             throw context.Error("XPTY0004", "fn:id requires the context item to be a node");
-        XdmDocument? doc = null;
-        if (contextItem is XdmDocument d)
-            doc = d;
-        else if (contextItem is XdmNode n && store != null)
-            doc = FindDocumentForNode(n, store);
-        if (doc == null)
+        var (doc, store) = TreeOf(contextItem as XdmNode, context.NodeStore);
+        if (doc == null || store == null)
             throw context.Error("FODC0001", "FODC0001: No context document for fn:id");
 
-        return ValueTask.FromResult<object?>(FindElementsById(arguments[0], doc, store!));
+        return ValueTask.FromResult<object?>(FindElementsById(arguments[0], doc, store));
+    }
+
+    /// <summary>
+    /// The document of the tree of <paramref name="node"/> and the store to read that tree in: the
+    /// node's own store, or, for a node no store holds, <paramref name="contextStore"/>. The tree
+    /// was read in the context's store: a node of another store found another tree, or none, and
+    /// with no context store a node of a store had no document (FODC0001).
+    /// </summary>
+    internal static (XdmDocument? Document, INodeStore? Store) TreeOf(XdmNode? node, INodeStore? contextStore)
+    {
+        if (node is null)
+            return (null, null);
+        var store = NodeNamespaces.StoreOf(node, contextStore);
+        var current = node;
+        while (current is not XdmDocument)
+        {
+            if (store is null || current.Parent is not { } parent || parent == NodeId.None)
+                return (null, store);
+            current = store.GetNode(parent);
+            if (current is null)
+                return (null, store);
+        }
+        return ((XdmDocument)current, store);
     }
 
     /// <summary>
@@ -108,10 +126,12 @@ public sealed class IdFunction : XQueryFunction
         {
             // Storage-deserialized element/document nodes carry a NULL precomputed string value;
             // walk the provider to compute their string value, mirroring fn:string() (#163).
+            // The node's text is read in its own store; it was read in the store of the tree searched.
+            var owner = NodeNamespaces.StoreOf(node, nodeProvider as INodeStore) ?? nodeProvider;
             var str = node switch
             {
-                XdmElement elem => Execution.QueryExecutionContext.ComputeElementStringValue(elem, nodeProvider),
-                XdmDocument doc => Execution.QueryExecutionContext.ComputeDocumentStringValue(doc, nodeProvider),
+                XdmElement elem => Execution.QueryExecutionContext.ComputeElementStringValue(elem, owner),
+                XdmDocument doc => Execution.QueryExecutionContext.ComputeDocumentStringValue(doc, owner),
                 _ => node.StringValue,
             };
             foreach (var part in str.Split(WhitespaceChars, StringSplitOptions.RemoveEmptyEntries))
@@ -194,23 +214,5 @@ public sealed class IdFunction : XQueryFunction
                     WalkForIds(child, ids, results, store, returnParent);
             }
         }
-    }
-
-    /// <summary>
-    /// Walks up the parent chain to find the document node for a given node.
-    /// </summary>
-    internal static XdmDocument? FindDocumentForNode(XdmNode node, INodeStore store)
-    {
-        var current = node;
-        while (current != null)
-        {
-            if (current is XdmDocument doc)
-                return doc;
-            if (current.Parent.HasValue && current.Parent.Value != NodeId.None)
-                current = store.GetNode(current.Parent.Value);
-            else
-                return null;
-        }
-        return null;
     }
 }

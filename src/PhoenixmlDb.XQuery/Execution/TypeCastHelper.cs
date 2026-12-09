@@ -199,6 +199,15 @@ public static class TypeCastHelper
         => ex is XQueryRuntimeException { ErrorCode: not "XPTY0004" };
 
     /// <summary>
+    /// The xs:decimal lexical form (XSD 1.1 §3.3.3): an optional sign, digits and one decimal point, with the
+    /// surrounding whitespace the cast collapses. NumberStyles.Number, used before, also took group separators
+    /// and a trailing sign: "1,000" and "5-" became 1000 and -5.
+    /// </summary>
+    internal const System.Globalization.NumberStyles DecimalLexicalStyles = System.Globalization.NumberStyles.AllowLeadingWhite
+        | System.Globalization.NumberStyles.AllowTrailingWhite | System.Globalization.NumberStyles.AllowLeadingSign
+        | System.Globalization.NumberStyles.AllowDecimalPoint;
+
+    /// <summary>
     /// Casts <paramref name="value"/> to <paramref name="targetType"/>, translating the CLR
     /// conversion exceptions into the XQuery error codes the spec assigns.
     /// <para>
@@ -337,7 +346,7 @@ public static class TypeCastHelper
                 BigInteger bi => BigIntegerToDecimal(bi),
                 double d => DoubleToDecimal(d),
                 float f => DoubleToDecimal(f),
-                string s => decimal.TryParse(s, System.Globalization.NumberStyles.Number,
+                string s => decimal.TryParse(s, DecimalLexicalStyles,
                     System.Globalization.CultureInfo.InvariantCulture, out var r) ? UnsignedZero(r)
                     : throw new XQueryRuntimeException("FORG0001", $"Cannot cast '{s}' to xs:decimal"),
                 _ => Convert.ToDecimal(value)
@@ -971,9 +980,59 @@ public static class TypeCastHelper
     {
         if (doc.DocumentElementLocalName is { } cached)
             return cached;
-        if (doc.DocumentElement is { } elementId && nodeResolver?.Invoke(elementId) is Xdm.Nodes.XdmElement element)
+        if (DocumentElementOf(doc, nodeResolver) is { } element)
             return element.LocalName;
         return null;
+    }
+
+    /// <summary>
+    /// The element child of <paramref name="doc"/>, read in the document's own store; a document no
+    /// store holds uses <paramref name="nodeResolver"/>. It was read through the caller's resolver,
+    /// which has other nodes under the same ids for a document of another store.
+    /// </summary>
+    private static Xdm.Nodes.XdmElement? DocumentElementOf(Xdm.Nodes.XdmDocument doc, Func<NodeId, XdmNode?>? nodeResolver)
+    {
+        if (doc.DocumentElement is not { } elementId)
+            return null;
+        return (doc.Store is { } own ? own.GetNode(elementId) : nodeResolver?.Invoke(elementId)) as Xdm.Nodes.XdmElement;
+    }
+
+    /// <summary>
+    /// Whether the name of a node (its local name and the namespace id of its own store) matches a
+    /// name of a type: <paramref name="testLocal"/>, and <paramref name="testNamespace"/> when it is
+    /// not null (null = any namespace; "" = no namespace). The URI is read in the node's own store;
+    /// it was read through the caller's resolver, which gives another URI for the same id in
+    /// another store, and with no resolver the namespace was not checked. A node no store holds
+    /// keeps the caller's resolver, and is not checked without one, as before.
+    /// </summary>
+    internal static bool NameMatches(XdmNode node, string localName, NamespaceId ns, string? testLocal, string? testNamespace,
+        Func<NamespaceId, string?>? namespaceResolver)
+    {
+        if (testLocal != null && localName != testLocal)
+            return false;
+        if (testNamespace == null)
+            return true;
+        if (testNamespace.Length == 0 || ns == NamespaceId.None)
+            return testNamespace.Length == 0 && ns == NamespaceId.None;
+        var uri = NameUri(node, ns, namespaceResolver);
+        return uri == null || uri == testNamespace;
+    }
+
+    /// <summary>
+    /// The URI of the namespace id <paramref name="ns"/> of <paramref name="node"/>: from the node's own
+    /// store, where an id the store does not know is FODC0002, as when such a node is copied
+    /// (<see cref="ForeignTreeImporter"/>); for a node no store holds, from the caller's resolver, or
+    /// null without one.
+    /// </summary>
+    private static string? NameUri(XdmNode node, NamespaceId ns, Func<NamespaceId, string?>? namespaceResolver)
+    {
+        if (ns == NamespaceId.None)
+            return "";
+        if (node.Store is { } own)
+            return own.GetNamespaceUri(ns)
+                ?? throw new XQueryRuntimeException("FODC0002",
+                    $"Node {node} is from another node store, which does not know its namespace id {ns.Value}.");
+        return namespaceResolver is null ? null : namespaceResolver(ns) ?? "";
     }
 
     /// <summary>
@@ -1762,7 +1821,7 @@ public static class TypeCastHelper
                     foreach (var kvp in fnMap)
                     {
                         var valItems = NormalizeToList(kvp.Value);
-                        if (!MatchesType(valItems, type.FunctionReturnType, schemaProvider))
+                        if (!MatchesType(valItems, type.FunctionReturnType, schemaProvider, namespaceResolver, nodeResolver))
                             return false;
                     }
                 }
@@ -1778,7 +1837,7 @@ public static class TypeCastHelper
                     foreach (var member in fnArr)
                     {
                         var memberItems = NormalizeToList(member);
-                        if (!MatchesType(memberItems, type.FunctionReturnType, schemaProvider))
+                        if (!MatchesType(memberItems, type.FunctionReturnType, schemaProvider, namespaceResolver, nodeResolver))
                             return false;
                     }
                 }
@@ -1795,7 +1854,7 @@ public static class TypeCastHelper
                     if (type.MapValueSequenceType != null)
                     {
                         var valItems = NormalizeToList(kvp.Value);
-                        if (!MatchesType(valItems, type.MapValueSequenceType, schemaProvider))
+                        if (!MatchesType(valItems, type.MapValueSequenceType, schemaProvider, namespaceResolver, nodeResolver))
                             return false;
                     }
                     else if (type.MapValueType != null)
@@ -1814,43 +1873,20 @@ public static class TypeCastHelper
                 foreach (var member in arrayList)
                 {
                     var memberItems = NormalizeToList(member);
-                    if (!MatchesType(memberItems, type.ArrayMemberType, schemaProvider))
+                    if (!MatchesType(memberItems, type.ArrayMemberType, schemaProvider, namespaceResolver, nodeResolver))
                         return false;
                 }
             }
 
             // Check named element constraint: element(name) or element(name, type)
-            if (type.ElementName != null && item is Xdm.Nodes.XdmElement elem)
-            {
-                if (elem.LocalName != type.ElementName)
-                    return false;
-                // Also check namespace when the element-test carried a prefixed name and the
-                // namespace URI was resolved at parse time (e.g. element(P:L) inside a direct
-                // element constructor that binds xmlns:P="...").
-                if (type.ElementNamespace != null && namespaceResolver != null)
-                {
-                    var elemNsUri = namespaceResolver(elem.Namespace) ?? "";
-                    if (elemNsUri != type.ElementNamespace)
-                        return false;
-                }
-            }
+            if (type.ElementName != null && item is Xdm.Nodes.XdmElement elem
+                && !NameMatches(elem, elem.LocalName, elem.Namespace, type.ElementName, type.ElementNamespace, namespaceResolver))
+                return false;
 
             // Check named attribute constraint: attribute(name) or attribute(name, type)
-            if (type.AttributeName != null && item is Xdm.Nodes.XdmAttribute attr2)
-            {
-                if (attr2.LocalName != type.AttributeName)
-                    return false;
-                // attribute(name): an attribute in no namespace only.
-                if (type.AttributeNamespace is { Length: 0 } && attr2.Namespace != NamespaceId.None)
-                    return false;
-                // Namespace check for attribute tests (e.g. attribute(P:name))
-                if (!string.IsNullOrEmpty(type.AttributeNamespace) && namespaceResolver != null)
-                {
-                    var attrNsUri = namespaceResolver(attr2.Namespace) ?? "";
-                    if (attrNsUri != type.AttributeNamespace)
-                        return false;
-                }
-            }
+            if (type.AttributeName != null && item is Xdm.Nodes.XdmAttribute attr2
+                && !NameMatches(attr2, attr2.LocalName, attr2.Namespace, type.AttributeName, type.AttributeNamespace, namespaceResolver))
+                return false;
 
             // Check schema-element(name). Provider-aware: when supplied, route through
             // MatchesSchemaElement so substitution-group members and elements with schema
@@ -1893,11 +1929,12 @@ public static class TypeCastHelper
             // The document element passes the inner test as an item: its namespace, its type, and
             // for schema-element(N) the substitution group of N. Only its local name was tested,
             // and schema-element(N) not at all, so every document was a document-node(schema-element(N)).
-            // A document whose element this caller cannot reach keeps the local-name test above.
+            // The element is read in the document's own store. A document whose element cannot be
+            // read does not pass (choice M): it kept only the local-name test, and a document of
+            // another store was tested with the element the caller's store has under that id.
             if (type.DocumentElementType is { } documentElementType && item is Xdm.Nodes.XdmDocument typedDoc
-                && typedDoc.DocumentElement is { } documentElementId
-                && nodeResolver?.Invoke(documentElementId) is Xdm.Nodes.XdmElement documentElement
-                && !MatchesType([documentElement], documentElementType, schemaProvider, namespaceResolver, nodeResolver))
+                && (DocumentElementOf(typedDoc, nodeResolver) is not { } documentElement
+                    || !MatchesType([documentElement], documentElementType, schemaProvider, namespaceResolver, nodeResolver)))
                 return false;
 
             // Check type annotation for element(*, type) and attribute(*, type)
@@ -1998,6 +2035,11 @@ public static class TypeCastHelper
             // element(name) vs element(*): sub must have same or more specific name
             if (superType.ElementName != null && subType.ElementName != superType.ElementName)
                 return false;
+            // The namespace too: a named supertype needs the same name AND URI, and a subtype with
+            // no namespace constraint does not satisfy one. Only the local names were compared.
+            if (superType.ElementName != null && superType.ElementNamespace != null
+                && subType.ElementNamespace != superType.ElementNamespace)
+                return false;
             // element(*, type) or element(name, type): sub must have a type annotation that derives-from
             // If super has a type annotation but sub doesn't, sub is NOT a subtype
             // (sub could match elements of any type, super requires specific type)
@@ -2012,9 +2054,22 @@ public static class TypeCastHelper
         {
             if (superType.AttributeName != null && subType.AttributeName != superType.AttributeName)
                 return false;
+            if (superType.AttributeName != null && superType.AttributeNamespace != null
+                && subType.AttributeNamespace != superType.AttributeNamespace)
+                return false;
             if (superType.TypeAnnotation != null && subType.TypeAnnotation == null)
                 return false;
             if (!AnnotationDerivesFrom(subType.TypeAnnotation, superType.TypeAnnotation, schemaProvider))
+                return false;
+        }
+
+        // document-node(element(...)): the inner element tests compare by the same rule.
+        if (superType.ItemType == ItemType.Document && superType.DocumentElementName != null)
+        {
+            if (subType.DocumentElementName != superType.DocumentElementName)
+                return false;
+            if (superType.DocumentElementType is { } superInner
+                && (subType.DocumentElementType is not { } subInner || !IsSequenceTypeSubtypeOf(subInner, superInner, schemaProvider)))
                 return false;
         }
 
@@ -2508,12 +2563,15 @@ public static class TypeCastHelper
             && !MatchesSchemaSimpleType(item, seqType.SchemaTypeNamespace, schemaLocal, schemaProvider))
             return false;
 
-        // Check named element constraint: element(name)
-        if (seqType.ElementName != null && item is PhoenixmlDb.Xdm.Nodes.XdmElement elem)
-        {
-            if (elem.LocalName != seqType.ElementName)
-                return false;
-        }
+        // Named element and attribute constraints: the local name AND the namespace, as MatchesType
+        // tests them. Only an element's local name was tested, and no attribute name at all, so
+        // treat as, a typed for binding and a declared node result took a node of another name.
+        if (seqType.ElementName != null && item is PhoenixmlDb.Xdm.Nodes.XdmElement elem
+            && !NameMatches(elem, elem.LocalName, elem.Namespace, seqType.ElementName, seqType.ElementNamespace, namespaceResolver))
+            return false;
+        if (seqType.AttributeName != null && item is PhoenixmlDb.Xdm.Nodes.XdmAttribute attr
+            && !NameMatches(attr, attr.LocalName, attr.Namespace, seqType.AttributeName, seqType.AttributeNamespace, namespaceResolver))
+            return false;
 
         // Check schema-element(name). With a provider, route through MatchesSchemaElement so
         // substitution-group members and elements with schema-derived type annotations match.
@@ -2554,11 +2612,27 @@ public static class TypeCastHelper
                 return false;
         }
 
-        // Check document-node(element(name)) constraint
-        if (seqType.DocumentElementName != null && item is not PhoenixmlDb.Xdm.Nodes.XdmDocument)
+        // Check document-node(element(name)) constraint: a document, and its element passes the
+        // inner test (read in the document's own store). Only "a document" was tested.
+        if (seqType.DocumentElementName != null)
         {
-            return false;
+            if (item is not PhoenixmlDb.Xdm.Nodes.XdmDocument document
+                || DocumentElementLocalName(document, null) != seqType.DocumentElementName)
+                return false;
+            if (seqType.DocumentElementType is { } inner
+                && (DocumentElementOf(document, null) is not { } documentElement
+                    || !MatchesType([documentElement], inner, schemaProvider, namespaceResolver)))
+                return false;
         }
+
+        // map(K, V), array(T) and function(...) as R: the key, value, member and signature types, as
+        // MatchesType tests them (a single item meets every occurrence indicator). Only the kind
+        // was tested, so treat as and a typed for binding took any map, array or function
+        // (XQ-TREAT-FOR-ITEM-TYPES).
+        if ((seqType.MapKeyType != null || seqType.MapValueSequenceType != null || seqType.MapValueType != null
+                || seqType.ArrayMemberType != null || seqType.FunctionParameterTypes != null || seqType.FunctionReturnType != null)
+            && !MatchesType([item], seqType, schemaProvider, namespaceResolver))
+            return false;
 
         // XPath 4.0: Check record field constraints
         if (seqType.RecordFields != null && item is IDictionary<object, object?> recordMap)
@@ -2901,7 +2975,8 @@ public static class TypeCastHelper
         {
             case XdmElement elemA when b is XdmElement elemB:
                 // Elements: same name (namespace + local name)
-                if (elemA.Namespace != elemB.Namespace || elemA.LocalName != elemB.LocalName)
+                if (elemA.LocalName != elemB.LocalName
+                    || !SameNamespace(elemA, elemA.Namespace, elemB, elemB.Namespace, nodeProvider))
                     return false;
                 // Compare attributes (order-independent): same count, each attribute in A has match in B
                 var attrsA = GetAttributeNodes(elemA, nodeProvider);
@@ -2910,8 +2985,8 @@ public static class TypeCastHelper
                     return false;
                 foreach (var attrA in attrsA)
                 {
-                    var matchB = attrsB.FirstOrDefault(ab =>
-                        ab.Namespace == attrA.Namespace && ab.LocalName == attrA.LocalName);
+                    var matchB = attrsB.FirstOrDefault(ab => ab.LocalName == attrA.LocalName
+                        && SameNamespace(ab, ab.Namespace, attrA, attrA.Namespace, nodeProvider));
                     if (matchB == null || !string.Equals(attrA.Value, matchB.Value, stringComparison))
                         return false;
                 }
@@ -2960,8 +3035,8 @@ public static class TypeCastHelper
 
             case XdmAttribute attrA when b is XdmAttribute attrB:
                 // Attributes: same name + same string value
-                return attrA.Namespace == attrB.Namespace
-                    && attrA.LocalName == attrB.LocalName
+                return attrA.LocalName == attrB.LocalName
+                    && SameNamespace(attrA, attrA.Namespace, attrB, attrB.Namespace, nodeProvider)
                     && string.Equals(attrA.Value, attrB.Value, stringComparison);
 
             case XdmProcessingInstruction piA when b is XdmProcessingInstruction piB:
@@ -2981,8 +3056,33 @@ public static class TypeCastHelper
         }
     }
 
+    /// <summary>
+    /// Whether two names are in one namespace. Namespace ids are numbers of a store, so the names
+    /// of nodes of stores are compared by URI, each read in its own store; two stores can give one
+    /// URI two ids, or two URIs one id, and the ids were compared. Nodes no store holds, and an id
+    /// no store knows, compare by id as before.
+    /// </summary>
+    private static bool SameNamespace(XdmNode a, NamespaceId nsA, XdmNode b, NamespaceId nsB, INodeProvider? nodeProvider)
+    {
+        if ((a.Store is null && b.Store is null) || (nsA == NamespaceId.None && nsB == NamespaceId.None))
+            return nsA == nsB;
+        var uriA = NodeNamespaces.UriOf(a, nsA, nodeProvider);
+        var uriB = NodeNamespaces.UriOf(b, nsB, nodeProvider);
+        return uriA is null || uriB is null ? nsA == nsB : uriA == uriB;
+    }
+
+    /// <summary>
+    /// The provider to read the children and attributes of <paramref name="node"/> in: its own
+    /// store, or, for a node no store holds, <paramref name="nodeProvider"/>. They were read in the
+    /// given provider only: a node of another store got the nodes of that provider with the same
+    /// ids, and with no provider it had none, so any two such nodes were deep-equal.
+    /// </summary>
+    private static INodeProvider? TreeReader(XdmNode node, INodeProvider? nodeProvider)
+        => node.Store is null ? nodeProvider : NodeNamespaces.StoreOf(node, null);
+
     private static List<XdmAttribute> GetAttributeNodes(XdmElement elem, INodeProvider? nodeProvider)
     {
+        nodeProvider = TreeReader(elem, nodeProvider);
         var attrs = new List<XdmAttribute>();
         foreach (var attrId in elem.Attributes)
         {
@@ -3005,6 +3105,7 @@ public static class TypeCastHelper
 
     private static List<XdmNode> GetChildNodes(XdmNode node, INodeProvider? nodeProvider)
     {
+        nodeProvider = TreeReader(node, nodeProvider);
         var children = new List<XdmNode>();
         var childIds = node switch
         {

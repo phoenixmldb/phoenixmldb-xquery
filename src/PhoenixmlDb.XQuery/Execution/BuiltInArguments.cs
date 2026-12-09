@@ -108,4 +108,21 @@ internal sealed class BuiltInArguments
             throw new XQueryRuntimeException(e.ErrorCode, e.Message, e);
         }
     }
+
+    /// <summary>
+    /// This conversion for the arguments at the indexes <paramref name="convert"/> selects only: each
+    /// other parameter is item()*, which converts nothing (as for a built-in's own loop). A partial
+    /// application converts its fixed arguments when it is made and its other arguments at each call.
+    /// </summary>
+    internal BuiltInArguments Restricted(bool[] convert)
+    {
+        var parameters = new FunctionParameterDef[Parameters.Count];
+        for (var i = 0; i < parameters.Length; i++)
+        {
+            parameters[i] = i < convert.Length && convert[i]
+                ? Parameters[i]
+                : new FunctionParameterDef { Name = Parameters[i].Name, Type = XdmSequenceType.ZeroOrMoreItems };
+        }
+        return new BuiltInArguments(parameters);
+    }
 }

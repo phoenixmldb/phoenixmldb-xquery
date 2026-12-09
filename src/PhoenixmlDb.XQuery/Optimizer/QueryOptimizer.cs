@@ -651,26 +651,28 @@ public sealed class QueryOptimizer
 
     private PhysicalOperator PlanFunctionCall(FunctionCallExpression func, OptimizationContext context)
     {
-        // XPath 4.0: resolve keyword arguments to positional before planning
-        if (func.Arguments.Any(a => a is KeywordArgument))
-            ResolveKeywordArguments(func, context);
+        // XPath 4.0: keyword arguments are planned in positional order. The call itself is not
+        // changed: a compiled stylesheet's expressions are shared by its transformations.
+        var arguments = func.Arguments.Any(a => a is KeywordArgument)
+            ? PositionalArguments(func, context.FunctionLibrary)
+            : func.Arguments;
 
         // Check for partial application: any argument is ArgumentPlaceholder (?)
-        if (func.Arguments.Any(a => a is ArgumentPlaceholder))
+        if (arguments.Any(a => a is ArgumentPlaceholder))
         {
             // Build a partial application operator
             var fixedArgs = new List<(int index, PhysicalOperator op)?>();
             int placeholderCount = 0;
-            for (int i = 0; i < func.Arguments.Count; i++)
+            for (int i = 0; i < arguments.Count; i++)
             {
-                if (func.Arguments[i] is ArgumentPlaceholder)
+                if (arguments[i] is ArgumentPlaceholder)
                 {
                     fixedArgs.Add(null); // placeholder
                     placeholderCount++;
                 }
                 else
                 {
-                    fixedArgs.Add((i, CreatePhysicalPlan(func.Arguments[i], context)));
+                    fixedArgs.Add((i, CreatePhysicalPlan(arguments[i], context)));
                 }
             }
             return new PartialApplicationOperator
@@ -678,12 +680,12 @@ public sealed class QueryOptimizer
                 ResolvedFunc = func.ResolvedFunction,
                 FuncName = func.Name,
                 ArgumentSlots = fixedArgs,
-                TotalArity = func.Arguments.Count,
+                TotalArity = arguments.Count,
                 PlaceholderCount = placeholderCount
             };
         }
 
-        var argOperators = func.Arguments.Select(a => CreatePhysicalPlan(a, context)).ToList();
+        var argOperators = arguments.Select(a => CreatePhysicalPlan(a, context)).ToList();
 
         return new FunctionCallOperator
         {
@@ -697,14 +699,15 @@ public sealed class QueryOptimizer
     }
 
     /// <summary>
-    /// XPath 4.0: rewrites keyword arguments in a function call to positional order.
-    /// Uses ResolvedFunction (from static analysis) or FunctionLibrary (from context) to look up parameter names.
+    /// XPath 4.0: the arguments of a call with keyword arguments, in positional order. The call is
+    /// not changed. Uses ResolvedFunction (from static analysis) or <paramref name="library"/> to
+    /// look up parameter names.
     /// </summary>
-    private static void ResolveKeywordArguments(FunctionCallExpression func, OptimizationContext context)
+    internal static IReadOnlyList<XQueryExpression> PositionalArguments(FunctionCallExpression func, Functions.FunctionLibrary? library)
     {
         // Find the function's parameter definitions
         var resolved = func.ResolvedFunction
-            ?? context.FunctionLibrary?.Resolve(func.Name, func.Arguments.Count);
+            ?? library?.Resolve(func.Name, func.Arguments.Count);
         if (resolved == null)
             throw new InvalidOperationException(
                 $"Cannot resolve keyword arguments for {func.Name.LocalName}: function not found");
@@ -742,7 +745,7 @@ public sealed class QueryOptimizer
             reordered[idx] = value;
         }
 
-        func.Arguments = reordered.ToList();
+        return reordered;
     }
 
     private PhysicalOperator PlanDynamicPartialApplication(DynamicFunctionCallExpression dfc, OptimizationContext context)

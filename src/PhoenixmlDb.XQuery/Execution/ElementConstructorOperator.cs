@@ -701,20 +701,35 @@ public sealed class ElementConstructorOperator : PhysicalOperator
     {
         if (childIds.Count == 0) return "";
         var sb = new System.Text.StringBuilder();
-        foreach (var childId in childIds)
+        // The lists of children to return to, and the next child in each.
+        Stack<(IReadOnlyList<NodeId> Children, int Next)>? open = null;
+        var children = childIds;
+        var next = 0;
+        while (true)
         {
-            var child = store.GetNode(childId);
+            if (next == children.Count)
+            {
+                if (open is null || !open.TryPop(out var level))
+                    break;
+                (children, next) = level;
+                continue;
+            }
+            var child = store.GetNode(children[next++]);
             if (child is XdmText text)
                 sb.Append(text.Value);
             else if (child is XdmElement childElem)
             {
-                // Use a pre-computed (or resolvable) value if available, otherwise recurse. Not the
-                // public getter: under StrictStringValue it throws for a node with neither (#37).
+                // Use a pre-computed (or resolvable) value if it has text, otherwise the children. Not
+                // the public getter: under StrictStringValue it throws for a node with neither (#37).
                 var sv = QueryExecutionContext.CachedOrResolvableStringValue(childElem);
                 if (!string.IsNullOrEmpty(sv))
                     sb.Append(sv);
                 else
-                    sb.Append(ComputeStringValueFromChildren(childElem.Children, store));
+                {
+                    (open ??= new()).Push((children, next));
+                    children = childElem.Children;
+                    next = 0;
+                }
             }
         }
         return sb.ToString();
@@ -727,50 +742,70 @@ public sealed class ElementConstructorOperator : PhysicalOperator
     /// </summary>
     internal static void StripTypeAnnotations(NodeId rootId, INodeBuilder store)
     {
-        if (store.GetNode(rootId) is not XdmElement elem) return;
-        if (elem.TypeAnnotation != Xdm.XdmTypeName.Untyped)
+        if (store.GetNode(rootId) is not XdmElement root) return;
+        foreach (var elem in SelfAndDescendantElements(root, store))
         {
-            var stripped = new XdmElement
+            if (elem.TypeAnnotation != Xdm.XdmTypeName.Untyped)
             {
-                Id = elem.Id,
-                Document = elem.Document,
-                Namespace = elem.Namespace,
-                LocalName = elem.LocalName,
-                Prefix = elem.Prefix,
-                Attributes = elem.Attributes,
-                Children = elem.Children,
-                NamespaceDeclarations = elem.NamespaceDeclarations,
-                BaseUri = elem.BaseUri,
-                TypeAnnotation = Xdm.XdmTypeName.Untyped
-            };
-            stripped.Parent = elem.Parent;
-            stripped._stringValue = elem._stringValue;
-            store.RegisterNode(stripped);
-            elem = stripped;
-        }
-        foreach (var attrId in elem.Attributes)
-        {
-            if (store.GetNode(attrId) is XdmAttribute attr
-                && attr.TypeAnnotation != Xdm.XdmTypeName.UntypedAtomic)
-            {
-                var strippedAttr = new XdmAttribute
+                var stripped = new XdmElement
                 {
-                    Id = attr.Id,
-                    Document = attr.Document,
-                    Namespace = attr.Namespace,
-                    LocalName = attr.LocalName,
-                    Prefix = attr.Prefix,
-                    Value = attr.Value,
-                    TypeAnnotation = Xdm.XdmTypeName.UntypedAtomic,
-                    IsId = attr.IsId
+                    Id = elem.Id,
+                    Document = elem.Document,
+                    Namespace = elem.Namespace,
+                    LocalName = elem.LocalName,
+                    Prefix = elem.Prefix,
+                    Attributes = elem.Attributes,
+                    Children = elem.Children,
+                    NamespaceDeclarations = elem.NamespaceDeclarations,
+                    BaseUri = elem.BaseUri,
+                    TypeAnnotation = Xdm.XdmTypeName.Untyped
                 };
-                strippedAttr.Parent = attr.Parent;
-                store.RegisterNode(strippedAttr);
+                stripped.Parent = elem.Parent;
+                stripped._stringValue = elem._stringValue;
+                store.RegisterNode(stripped);
+            }
+            foreach (var attrId in elem.Attributes)
+            {
+                if (store.GetNode(attrId) is XdmAttribute attr
+                    && attr.TypeAnnotation != Xdm.XdmTypeName.UntypedAtomic)
+                {
+                    var strippedAttr = new XdmAttribute
+                    {
+                        Id = attr.Id,
+                        Document = attr.Document,
+                        Namespace = attr.Namespace,
+                        LocalName = attr.LocalName,
+                        Prefix = attr.Prefix,
+                        Value = attr.Value,
+                        TypeAnnotation = Xdm.XdmTypeName.UntypedAtomic,
+                        IsId = attr.IsId
+                    };
+                    strippedAttr.Parent = attr.Parent;
+                    store.RegisterNode(strippedAttr);
+                }
             }
         }
-        foreach (var childId in elem.Children)
+    }
+
+    /// <summary>
+    /// <paramref name="root"/> and its descendant elements, in document order. Each one is returned
+    /// before its children are read: the caller can replace it with one that has the same children.
+    /// </summary>
+    private static IEnumerable<XdmElement> SelfAndDescendantElements(XdmElement root, INodeProvider store)
+    {
+        yield return root;
+        var open = new Stack<(IReadOnlyList<NodeId> Children, int Next)>();
+        open.Push((root.Children, 0));
+        while (open.TryPop(out var level))
         {
-            StripTypeAnnotations(childId, store);
+            if (level.Next == level.Children.Count)
+                continue;
+            open.Push((level.Children, level.Next + 1));
+            if (store.GetNode(level.Children[level.Next]) is XdmElement child)
+            {
+                yield return child;
+                open.Push((child.Children, 0));
+            }
         }
     }
 
@@ -887,7 +922,7 @@ public sealed class ElementConstructorOperator : PhysicalOperator
             // no-preserve: strip unused namespace declarations from ALL elements in the copy
             // (not just the root). Each element keeps only bindings used by itself or its
             // descendants (and xml).
-            StripUnusedNamespacesRecursive(root, store);
+            StripUnusedNamespaces(root, store);
             root = (XdmElement)store.GetNode(copyRootId)!;
         }
 
@@ -976,7 +1011,7 @@ public sealed class ElementConstructorOperator : PhysicalOperator
             rootModified = true;
         }
 
-        // If no-preserve was applied, StripUnusedNamespacesRecursive already rewrote the root;
+        // If no-preserve was applied, StripUnusedNamespaces already rewrote the root;
         // we need to re-register with the updated declarations if we modified further.
         if (!rootModified && preserve)
             return;
@@ -1029,45 +1064,41 @@ public sealed class ElementConstructorOperator : PhysicalOperator
     /// Each element's own bindings win on prefix conflict.
     /// </summary>
     private static void PropagateInheritedNamespaces(
-        XdmElement elem, INodeBuilder store, List<NamespaceBinding> inheritedBindings)
+        XdmElement root, INodeBuilder store, List<NamespaceBinding> inheritedBindings)
     {
-        var presentPrefixes = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var nb in elem.NamespaceDeclarations)
-            presentPrefixes.Add(nb.Prefix);
-        if (!string.IsNullOrEmpty(elem.Prefix))
-            presentPrefixes.Add(elem.Prefix);
-
-        var newDecls = elem.NamespaceDeclarations.ToList();
-        bool modified = false;
-        foreach (var nb in inheritedBindings)
+        foreach (var elem in SelfAndDescendantElements(root, store))
         {
-            if (!presentPrefixes.Contains(nb.Prefix))
-            {
-                newDecls.Add(nb);
+            var presentPrefixes = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var nb in elem.NamespaceDeclarations)
                 presentPrefixes.Add(nb.Prefix);
-                modified = true;
-            }
-        }
+            if (!string.IsNullOrEmpty(elem.Prefix))
+                presentPrefixes.Add(elem.Prefix);
 
-        if (modified)
-        {
-            var newElem = new XdmElement
+            var newDecls = elem.NamespaceDeclarations.ToList();
+            bool modified = false;
+            foreach (var nb in inheritedBindings)
             {
-                Id = elem.Id, Document = elem.Document, Namespace = elem.Namespace,
-                LocalName = elem.LocalName, Prefix = elem.Prefix,
-                Attributes = elem.Attributes, Children = elem.Children,
-                NamespaceDeclarations = newDecls, TypeAnnotation = elem.TypeAnnotation
-            };
-            newElem.Parent = elem.Parent;
-            newElem._stringValue = elem._stringValue;
-            store.RegisterNode(newElem);
-        }
+                if (!presentPrefixes.Contains(nb.Prefix))
+                {
+                    newDecls.Add(nb);
+                    presentPrefixes.Add(nb.Prefix);
+                    modified = true;
+                }
+            }
 
-        // Recurse into child elements
-        foreach (var childId in elem.Children)
-        {
-            if (store.GetNode(childId) is XdmElement childElem)
-                PropagateInheritedNamespaces(childElem, store, inheritedBindings);
+            if (modified)
+            {
+                var newElem = new XdmElement
+                {
+                    Id = elem.Id, Document = elem.Document, Namespace = elem.Namespace,
+                    LocalName = elem.LocalName, Prefix = elem.Prefix,
+                    Attributes = elem.Attributes, Children = elem.Children,
+                    NamespaceDeclarations = newDecls, TypeAnnotation = elem.TypeAnnotation
+                };
+                newElem.Parent = elem.Parent;
+                newElem._stringValue = elem._stringValue;
+                store.RegisterNode(newElem);
+            }
         }
     }
 
@@ -1094,52 +1125,61 @@ public sealed class ElementConstructorOperator : PhysicalOperator
     }
 
     /// <summary>
-    /// Recursively strips unused namespace declarations from every element in a copy tree.
-    /// Per no-preserve semantics, each element retains only bindings whose prefix is used
-    /// by the element itself or its attributes (and xml).
+    /// Strips unused namespace declarations from every element in a copy tree. Per no-preserve
+    /// semantics, each element retains only bindings whose prefix is used by the element itself,
+    /// its attributes or its descendants (and xml). The children come first, in order, then their
+    /// parent.
     /// </summary>
-    private static void StripUnusedNamespacesRecursive(XdmElement elem, INodeBuilder store)
+    private static void StripUnusedNamespaces(XdmElement root, INodeBuilder store)
     {
-        // First recurse into children
-        foreach (var childId in elem.Children)
+        var open = new Stack<(XdmElement Element, HashSet<string> Used, int Next)>();
+        open.Push((root, new HashSet<string>(), 0));
+        while (open.TryPop(out var level))
         {
-            if (store.GetNode(childId) is XdmElement childElem)
-                StripUnusedNamespacesRecursive(childElem, store);
+            var (elem, usedPrefixes, next) = level;
+            if (next < elem.Children.Count)
+            {
+                open.Push((elem, usedPrefixes, next + 1));
+                if (store.GetNode(elem.Children[next]) is XdmElement childElem)
+                    open.Push((childElem, new HashSet<string>(), 0));
+                continue;
+            }
+
+            // The children have added the prefixes that their subtrees use
+            AddOwnPrefixes(elem, store, usedPrefixes);
+            if (open.TryPeek(out var parent))
+                parent.Used.UnionWith(usedPrefixes);
+
+            var current = elem.NamespaceDeclarations?.ToList();
+            if (current == null || current.Count == 0)
+                continue;
+
+            var filtered = current
+                .Where(b => usedPrefixes.Contains(b.Prefix) || b.Prefix == "xml")
+                .ToList();
+
+            if (filtered.Count == current.Count)
+                continue; // Nothing stripped
+
+            var newElem = new XdmElement
+            {
+                Id = elem.Id,
+                Document = elem.Document,
+                Namespace = elem.Namespace,
+                LocalName = elem.LocalName,
+                Prefix = elem.Prefix,
+                Attributes = elem.Attributes,
+                Children = elem.Children,
+                NamespaceDeclarations = filtered,
+                TypeAnnotation = elem.TypeAnnotation
+            };
+            newElem.Parent = elem.Parent;
+            newElem._stringValue = elem._stringValue;
+            store.RegisterNode(newElem);
         }
-
-        // Collect prefixes used by this element and its descendants
-        var usedPrefixes = new HashSet<string>();
-        CollectUsedPrefixes(elem, store, usedPrefixes);
-
-        var current = elem.NamespaceDeclarations?.ToList();
-        if (current == null || current.Count == 0)
-            return;
-
-        var filtered = current
-            .Where(b => usedPrefixes.Contains(b.Prefix) || b.Prefix == "xml")
-            .ToList();
-
-        if (filtered.Count == current.Count)
-            return; // Nothing stripped
-
-        var newElem = new XdmElement
-        {
-            Id = elem.Id,
-            Document = elem.Document,
-            Namespace = elem.Namespace,
-            LocalName = elem.LocalName,
-            Prefix = elem.Prefix,
-            Attributes = elem.Attributes,
-            Children = elem.Children,
-            NamespaceDeclarations = filtered,
-            TypeAnnotation = elem.TypeAnnotation
-        };
-        newElem.Parent = elem.Parent;
-        newElem._stringValue = elem._stringValue;
-        store.RegisterNode(newElem);
     }
 
-    private static void CollectUsedPrefixes(XdmElement elem, INodeProvider store, HashSet<string> used)
+    private static void AddOwnPrefixes(XdmElement elem, INodeProvider store, HashSet<string> used)
     {
         used.Add(elem.Prefix ?? "");
         foreach (var attrId in elem.Attributes)
@@ -1150,11 +1190,6 @@ public sealed class ElementConstructorOperator : PhysicalOperator
                 if (!string.IsNullOrEmpty(a.Prefix))
                     used.Add(a.Prefix);
             }
-        }
-        foreach (var childId in elem.Children)
-        {
-            if (store.GetNode(childId) is XdmElement childElem)
-                CollectUsedPrefixes(childElem, store, used);
         }
     }
 
@@ -1256,10 +1291,35 @@ public sealed class ElementConstructorOperator : PhysicalOperator
 
     private static NodeId DeepCopyNode(XdmNode source, INodeBuilder store, DocumentId docId, NodeId? parentId, bool isRoot,
         IReadOnlyList<NamespaceBinding>? copiedParentDecls)
+    {
         // CopyNode reads the source's children, attributes and ancestors in `store`. A node of
         // another store is first imported into it (xslt BUGS.md #124).
-        => CopyNode(ForeignTreeImporter.ImportIfForeign(source, store), store, docId, parentId, isRoot,
-            copiedParentDecls, withDescendants: true, out _);
+        var from = ForeignTreeImporter.ImportIfForeign(source, store);
+        if (from.Store is null)
+            RequireChildrenIn(from, store);
+        return CopyNode(from, store, docId, parentId, isRoot, copiedParentDecls, withDescendants: true, out _);
+    }
+
+    /// <summary>
+    /// A node with no store of its own (one a host made) has its children and attributes read in
+    /// <paramref name="store"/>. One that store does not have was left out of the copy; it is an
+    /// error (FODC0002), as an unknown namespace id of another store is.
+    /// </summary>
+    private static void RequireChildrenIn(XdmNode node, INodeBuilder store)
+    {
+        IEnumerable<NodeId> ids = node switch
+        {
+            XdmElement e => e.Attributes.Concat(e.Children),
+            XdmDocument d => d.Children,
+            _ => [],
+        };
+        foreach (var id in ids)
+        {
+            if (store.GetNode(id) is null)
+                throw new XQueryRuntimeException("FODC0002",
+                    $"Node {node.Id.Value} ({node.GetType().Name}) has no store, and the query's store does not have its child or attribute {id.Value}.");
+        }
+    }
 
     // One frame of CopyDescendants: an element being copied, its copy, the copy's child list and
     // in-scope declarations, and the next child to copy.

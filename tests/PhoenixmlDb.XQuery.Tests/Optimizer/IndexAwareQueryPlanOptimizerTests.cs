@@ -207,5 +207,9 @@ public sealed class IndexAwareQueryPlanOptimizerTests
         public Func<ContainerId, IReadOnlyList<string>, string, IndexCoverage?>? ValueIndexFn;
         public IndexCoverage? LookupValueIndex(ContainerId c, IReadOnlyList<string> elementPath, string attr, IndexPredicate predicate)
             => ValueIndexFn?.Invoke(c, elementPath, attr);
+
+        // The planner asks with namespaces; these tests use names in no namespace.
+        public IndexCoverage? LookupValueIndex(ContainerId c, IReadOnlyList<IndexPathStep> elementPath, IndexPathStep attribute, IndexPredicate predicate)
+            => ValueIndexFn?.Invoke(c, elementPath.Select(s => s.LocalName).ToList(), attribute.LocalName);
     }
 }

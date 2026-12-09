@@ -35,9 +35,16 @@ public sealed class XIncludeUnderPolicyTests : IDisposable
 
     public void Dispose() => Directory.Delete(_dir, recursive: true);
 
-    private string Load(string file, ResourcePolicy? policy, IResourceResolver? custom = null)
+    private string Load(string file, ResourcePolicy? policy, string? root = null)
     {
-        var store = new XdmDocumentStore { XInclude = new XIncludeOptions { Enabled = true } };
+        var store = new XdmDocumentStore
+        {
+            XInclude = new XIncludeOptions
+            {
+                Enabled = true,
+                Resolver = root is null ? null : new LocalFileResourceResolver { AllowedRoots = [root] },
+            },
+        };
         IDocumentResolver resolver = policy is null ? store : new PolicyEnforcingResolver(store, policy);
         try
         {
@@ -68,8 +75,15 @@ public sealed class XIncludeUnderPolicyTests : IDisposable
     [Theory]
     [InlineData("leak-xml.xml", "outside-content")]
     [InlineData("leak-text.xml", "outside-text")]
-    public void With_no_policy_an_include_cannot_escape_the_source_folder(string file, string expected)
-        => Load(file, null).Should().NotContain(expected);
+    public void With_no_policy_an_include_below_an_approved_root_is_read(string file, string expected)
+        => Load(file, null, root: _outside).Should().Be(expected);
+
+    [Theory]
+    [InlineData("leak-xml.xml", "outside-content")]
+    [InlineData("leak-text.xml", "outside-text")]
+    public void With_no_policy_and_no_root_a_local_include_is_refused(string file, string content)
+        => Load(file, null).Should().StartWith("error: ")
+            .And.NotContain(content).And.NotContain("secret").And.NotContain(_outside);
 
     private sealed class OnlySource : ResourceResolverBase
     {

@@ -59,6 +59,11 @@ public sealed class QueryExecutionLimits
     /// infinite unless the host sets it). A host that runs untrusted queries should set this, at
     /// or below its query time limit: after cancellation a match runs on until it expires.
     /// </para>
+    /// <para>
+    /// It bounds the schema's <c>pattern</c> facets too. A lower limit lowers the limit of the
+    /// schema provider for every later query or transformation that uses it, and the limit stays
+    /// lowered (see <see cref="XsdSchemaProvider.PatternMatchTimeout"/>).
+    /// </para>
     /// </remarks>
     public TimeSpan? RegexMatchTimeout { get; init; }
 
@@ -399,6 +404,10 @@ public sealed class QueryExecutionContext : Ast.ExecutionContext, IDisposable
     public IReadOnlyDictionary<string, string>? ExternalModuleLocations { get; set; }
 
     public INodeProvider? NodeProvider => _nodeProvider;
+
+    /// <summary>Node identity and document order of this run (<see cref="NodeIdentity"/>).</summary>
+    internal NodeIdentity Identity => _identity ??= new NodeIdentity(_nodeProvider);
+    private NodeIdentity? _identity;
 
     /// <summary>
     /// Gets the node store for tree navigation, wrapping the node provider and namespace resolver.
@@ -996,10 +1005,22 @@ public sealed class QueryExecutionContext : Ast.ExecutionContext, IDisposable
     {
         if (UpdateTargetStore is { } store)
         {
+            // A node of another store is imported first: a copy keeps the namespace ids of its
+            // source, which mean other URIs here (xslt BUGS.md #124). The import is in a store of
+            // its own, dropped after the copy, so that none of it stays in the query's store. Only
+            // that store is read for it: its nodes have no store attached, and LoadNode would read
+            // them through the run's providers, where another node can have the same id. A
+            // namespace node has its URI, not an id, so it is not imported.
+            var queryStore = NodeStore as INodeBuilder;
+            InMemoryUpdatableNodeStore? staging = null;
             for (var i = 0; i < items.Count; i++)
             {
-                if (items[i] is XdmNode node)
-                    items[i] = store.DeepCopy(node, id => LoadNode(node, id));
+                if (items[i] is not XdmNode node)
+                    continue;
+                items[i] = queryStore is not null && node is not XdmNamespace
+                    && ForeignTreeImporter.StageIfForeign(node, queryStore, ref staging) is { } staged
+                        ? store.DeepCopy(staged, staging!.GetNode)
+                        : store.DeepCopy(node, id => LoadNode(node, id));
             }
             return items;
         }
@@ -1007,12 +1028,18 @@ public sealed class QueryExecutionContext : Ast.ExecutionContext, IDisposable
         // as element content is, and the copies are placed when the query ends. The source
         // objects were placed themselves: a node inserted into its own descendant made the tree
         // a cycle, and an inserted node left its old place (BUGS.md #127).
-        if (NodeStore is not INodeBuilder builder)
+        // A target in an XdmDocumentStore has a new store of this update for its content
+        // (UpdateTargets.ContentStore), whether or not the query has a store that builds nodes: the
+        // content was copied into the query's store, and stayed there, unlinked, when the list was
+        // then refused.
+        if (NodeStore is not INodeBuilder builder
+            || (contentStore is XdmDocumentStore ownStore && !ReferenceEquals(ownStore, NodeStore)))
         {
-            // No store of the query that builds nodes: the nodes are copied into the new store of this
-            // update. The source objects were placed themselves: one node was then in two places. A
-            // node that no store holds is placed as before, and so is all content for a target in a
-            // store that is not an XdmDocumentStore.
+            // The nodes are copied into the new store of this update, and imported from it into the
+            // target's store when the list is applied. The source objects were placed themselves: one
+            // node was then in two places. A node that no store holds is placed as before (the target's
+            // store copies it, PendingUpdateApplicator.RequireContentReadable), and so is all content for
+            // a target in a store that is not an XdmDocumentStore.
             if (contentStore is XdmDocumentStore copies)
             {
                 for (var i = 0; i < items.Count; i++)
@@ -1069,7 +1096,12 @@ public sealed class QueryExecutionContext : Ast.ExecutionContext, IDisposable
                 case XdmNode node and not XdmDocument:
                     var source = ForeignTreeImporter.ImportIfForeign(node, builder);
                     var copy = ElementConstructorOperator.DeepCopyNode(source, builder, document ??= builder.AllocateDocumentId(), parentId: null);
-                    items[i] = builder.GetNode(copy) ?? node;
+                    // The copy, read back from the builder that registered it. The library's builders
+                    // always give it; a host's builder that does not is refused here, before the update
+                    // is listed: the content was the original node, placed itself.
+                    items[i] = builder.GetNode(copy)
+                        ?? throw new InvalidOperationException(
+                            $"The node builder ({builder.GetType().Name}) did not return the node {copy} it registered; nothing was changed.");
                     break;
             }
         }

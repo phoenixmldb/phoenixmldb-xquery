@@ -19,23 +19,18 @@ public sealed class IdrefFunction : XQueryFunction
 
     public override ValueTask<object?> InvokeAsync(IReadOnlyList<object?> arguments, Ast.ExecutionContext context)
     {
-        var store = context.NodeStore;
         var nodeArg = arguments[1];
-        XdmDocument? doc = null;
-        if (nodeArg is XdmDocument d)
-            doc = d;
-        else if (nodeArg is XdmNode n && store != null)
-            doc = IdFunction.FindDocumentForNode(n, store);
+        var (doc, store) = IdFunction.TreeOf(nodeArg as XdmNode, context.NodeStore);
         // An atomic value where the node belongs is a type error, not "no document":
         // (1, 2, 3)[idref("x", .)] is XPTY0004 (QT3 K2-SeqIDREFFunc-2, fn-idref-3).
         if (nodeArg is not XdmNode)
             throw new XQueryRuntimeException("XPTY0004",
                 "fn:idref: the second argument must be a node");
-        if (doc == null)
+        if (doc == null || store == null)
             throw new XQueryRuntimeException("FODC0001",
                 "fn:idref: node is not in a tree rooted at a document node");
 
-        return ValueTask.FromResult<object?>(FindNodesByIdref(arguments[0], doc, store!,
+        return ValueTask.FromResult<object?>(FindNodesByIdref(arguments[0], doc, store,
             (context as QueryExecutionContext)?.SchemaProvider));
     }
 

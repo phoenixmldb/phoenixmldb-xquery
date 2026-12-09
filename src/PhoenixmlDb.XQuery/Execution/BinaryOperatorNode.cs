@@ -26,7 +26,7 @@ public sealed class BinaryOperatorNode : PhysicalOperator
         if (Operator is BinaryOperator.Union)
         {
             // Union must return nodes in document order with duplicates eliminated
-            var seen = new HashSet<object>(ReferenceEqualityComparer.Instance);
+            var seen = new HashSet<object>(PhoenixmlDb.XQuery.Execution.NodeIdentity.For(context).Items);
             var items = new List<object>();
             await foreach (var item in Left.ExecuteGuarded(context).ConfigureAwait(false))
             {
@@ -54,7 +54,7 @@ public sealed class BinaryOperatorNode : PhysicalOperator
                 items.Sort((a, b) =>
                 {
                     if (a is Xdm.Nodes.XdmNode na && b is Xdm.Nodes.XdmNode nb)
-                        return Xdm.Nodes.XdmNode.CompareDocumentOrder(na, nb);
+                        return PhoenixmlDb.XQuery.Execution.NodeIdentity.For(context).Compare(na, nb);
                     return 0;
                 });
             }
@@ -65,7 +65,7 @@ public sealed class BinaryOperatorNode : PhysicalOperator
 
         if (Operator is BinaryOperator.Intersect)
         {
-            var rightItems = new HashSet<object>(ReferenceEqualityComparer.Instance);
+            var rightItems = new HashSet<object>(PhoenixmlDb.XQuery.Execution.NodeIdentity.For(context).Items);
             await foreach (var item in Right.ExecuteGuarded(context).ConfigureAwait(false))
             {
                 if (item != null)
@@ -76,7 +76,7 @@ public sealed class BinaryOperatorNode : PhysicalOperator
                 }
             }
             var resultItems = new List<object>();
-            var seen = new HashSet<object>(ReferenceEqualityComparer.Instance);
+            var seen = new HashSet<object>(PhoenixmlDb.XQuery.Execution.NodeIdentity.For(context).Items);
             await foreach (var item in Left.ExecuteGuarded(context).ConfigureAwait(false))
             {
                 if (item != null)
@@ -93,7 +93,7 @@ public sealed class BinaryOperatorNode : PhysicalOperator
                 resultItems.Sort((a, b) =>
                 {
                     if (a is Xdm.Nodes.XdmNode na && b is Xdm.Nodes.XdmNode nb)
-                        return Xdm.Nodes.XdmNode.CompareDocumentOrder(na, nb);
+                        return PhoenixmlDb.XQuery.Execution.NodeIdentity.For(context).Compare(na, nb);
                     return 0;
                 });
             }
@@ -108,7 +108,7 @@ public sealed class BinaryOperatorNode : PhysicalOperator
 
         if (Operator is BinaryOperator.Except)
         {
-            var rightItems = new HashSet<object>(ReferenceEqualityComparer.Instance);
+            var rightItems = new HashSet<object>(PhoenixmlDb.XQuery.Execution.NodeIdentity.For(context).Items);
             await foreach (var item in Right.ExecuteGuarded(context).ConfigureAwait(false))
             {
                 if (item != null)
@@ -121,7 +121,7 @@ public sealed class BinaryOperatorNode : PhysicalOperator
                 }
             }
             var resultItems = new List<object>();
-            var seen = new HashSet<object>(ReferenceEqualityComparer.Instance);
+            var seen = new HashSet<object>(PhoenixmlDb.XQuery.Execution.NodeIdentity.For(context).Items);
             await foreach (var item in Left.ExecuteGuarded(context).ConfigureAwait(false))
             {
                 if (item != null)
@@ -140,7 +140,7 @@ public sealed class BinaryOperatorNode : PhysicalOperator
                 resultItems.Sort((a, b) =>
                 {
                     if (a is Xdm.Nodes.XdmNode na && b is Xdm.Nodes.XdmNode nb)
-                        return Xdm.Nodes.XdmNode.CompareDocumentOrder(na, nb);
+                        return PhoenixmlDb.XQuery.Execution.NodeIdentity.For(context).Compare(na, nb);
                     return 0;
                 });
             }
@@ -626,23 +626,23 @@ public sealed class BinaryOperatorNode : PhysicalOperator
             // expression of all: ~400,000 evaluations for one EMS payload.
             case BinaryOperator.Union:
             {
-                var seen = new HashSet<object>(ReferenceEqualityComparer.Instance);
+                var seen = new HashSet<object>(PhoenixmlDb.XQuery.Execution.NodeIdentity.For(context).Items);
                 var items = new List<object?>();
                 AddNodesSync(Left.EvaluateSyncGuarded(context), "An operand of the union operator is not a node", seen, items);
                 AddNodesSync(Right.EvaluateSyncGuarded(context), "An operand of the union operator is not a node", seen, items);
-                SortDocumentOrder(items);
+                SortDocumentOrder(items, context);
                 return SyncResultOf(items);
             }
             case BinaryOperator.Intersect:
             case BinaryOperator.Except:
             {
-                var rightSet = new HashSet<object>(ReferenceEqualityComparer.Instance);
+                var rightSet = new HashSet<object>(PhoenixmlDb.XQuery.Execution.NodeIdentity.For(context).Items);
                 var rightNodes = new List<object?>();
                 AddNodesSync(Right.EvaluateSyncGuarded(context), Operator is BinaryOperator.Intersect
                     ? "An operand of the intersect operator is not a node"
                     : null, rightSet, rightNodes);
                 var keep = Operator is BinaryOperator.Intersect;
-                var seen = new HashSet<object>(ReferenceEqualityComparer.Instance);
+                var seen = new HashSet<object>(PhoenixmlDb.XQuery.Execution.NodeIdentity.For(context).Items);
                 var items = new List<object?>();
                 var left = Left.EvaluateSyncGuarded(context);
                 foreach (var item in left is object?[] all ? all : left is null ? [] : [left])
@@ -655,7 +655,7 @@ public sealed class BinaryOperatorNode : PhysicalOperator
                     if (rightSet.Contains(item) == keep && seen.Add(item))
                         items.Add(item);
                 }
-                SortDocumentOrder(items);
+                SortDocumentOrder(items, context);
                 return SyncResultOf(items);
             }
             case var op when IsArithmetic(op) || IsValueComparison(op):
@@ -694,10 +694,10 @@ public sealed class BinaryOperatorNode : PhysicalOperator
         _ => $"a value of type {item.GetType().Name}"
     };
 
-    private static void SortDocumentOrder(List<object?> items)
+    private static void SortDocumentOrder(List<object?> items, QueryExecutionContext context)
     {
         if (items.Count > 1)
-            items.Sort((a, b) => a is Xdm.Nodes.XdmNode na && b is Xdm.Nodes.XdmNode nb ? Xdm.Nodes.XdmNode.CompareDocumentOrder(na, nb) : 0);
+            items.Sort((a, b) => a is Xdm.Nodes.XdmNode na && b is Xdm.Nodes.XdmNode nb ? PhoenixmlDb.XQuery.Execution.NodeIdentity.For(context).Compare(na, nb) : 0);
     }
 
     /// <summary>A general-comparison operand: its items, with XDM arrays atomized and expanded.</summary>
@@ -767,9 +767,9 @@ public sealed class BinaryOperatorNode : PhysicalOperator
                     "Operands of node comparison operator must be nodes");
             return Operator switch
             {
-                BinaryOperator.Is => ReferenceEquals(leftNode, rightNode) || leftNode.DocumentOrderKey == rightNode.DocumentOrderKey,
-                BinaryOperator.Precedes => XdmNode.CompareDocumentOrder(leftNode, rightNode) < 0,
-                BinaryOperator.Follows => XdmNode.CompareDocumentOrder(leftNode, rightNode) > 0,
+                BinaryOperator.Is => PhoenixmlDb.XQuery.Execution.NodeIdentity.For(context).Same(leftNode, rightNode),
+                BinaryOperator.Precedes => PhoenixmlDb.XQuery.Execution.NodeIdentity.For(context).Compare(leftNode, rightNode) < 0,
+                BinaryOperator.Follows => PhoenixmlDb.XQuery.Execution.NodeIdentity.For(context).Compare(leftNode, rightNode) > 0,
                 _ => null
             };
         }
@@ -1611,11 +1611,14 @@ public sealed class BinaryOperatorNode : PhysicalOperator
             if (dr == 0)
                 throw new XQueryRuntimeException("FOAR0001", "Division by zero");
             var quotient = Math.Truncate(dl / dr);
-            if (double.IsInfinity(quotient) || double.IsNaN(quotient)
-                || quotient > (double)long.MaxValue || quotient < (double)long.MinValue)
+            if (double.IsInfinity(quotient) || double.IsNaN(quotient))
                 throw new XQueryRuntimeException("FOAR0002",
                     "Integer overflow in integer division");
-            return (long)quotient;
+            // The result is an xs:integer: one outside the long range is a BigInteger with the
+            // double's exact value. It was FOAR0002 (1e20 idiv 1.0e0).
+            if (quotient >= -9.2233720368547758E18 && quotient < 9.2233720368547758E18)
+                return (long)quotient;
+            return new BigInteger(quotient);
         }
         if (left is decimal or int or long || right is decimal)
         {
@@ -1625,7 +1628,7 @@ public sealed class BinaryOperatorNode : PhysicalOperator
                 var dr = Convert.ToDecimal(right is string sr2 ? ToDouble(sr2) : right);
                 if (dr == 0)
                     throw new XQueryRuntimeException("FOAR0001", "Division by zero");
-                return (long)Math.Truncate(dl / dr);
+                return ExactIntegerDivide(dl, dr);
             }
             catch (OverflowException)
             {
@@ -1638,6 +1641,32 @@ public sealed class BinaryOperatorNode : PhysicalOperator
         if (r == 0)
             throw new XQueryRuntimeException("FOAR0001", "Division by zero");
         return l / r;
+    }
+
+    /// <summary>
+    /// <paramref name="dividend"/> idiv <paramref name="divisor"/> (not zero), computed exactly: the
+    /// quotient truncated toward zero, a long when it fits, else a BigInteger. The result was the
+    /// decimal quotient, rounded to 28 digits, truncated and cast to long, and a result outside the
+    /// long range was FOAR0002 (xs:integer("-9223372036854775808") idiv -1).
+    /// </summary>
+    private static object ExactIntegerDivide(decimal dividend, decimal divisor)
+    {
+        var (n1, s1) = ScaledInteger(dividend);
+        var (n2, s2) = ScaledInteger(divisor);
+        var result = BigInteger.Divide(n1 * BigInteger.Pow(10, s2), n2 * BigInteger.Pow(10, s1));
+        // (object) on the long branch: "cond ? long : BigInteger" has the type BigInteger, so
+        // without it every quotient, 7 idiv 2 included, was returned as a BigInteger.
+        return result >= long.MinValue && result <= long.MaxValue ? (object)(long)result : result;
+    }
+
+    /// <summary>The integer n and the scale s with <paramref name="value"/> = n / 10^s.</summary>
+    private static (BigInteger Value, int Scale) ScaledInteger(decimal value)
+    {
+        Span<int> bits = stackalloc int[4];
+        decimal.GetBits(value, bits);
+        var magnitude = ((BigInteger)(uint)bits[2] << 64) | ((BigInteger)(uint)bits[1] << 32) | (uint)bits[0];
+        var scale = (bits[3] >> 16) & 0xFF;
+        return (bits[3] < 0 ? -magnitude : magnitude, scale);
     }
 
     private static object? Modulo(object? left, object? right)
@@ -1656,8 +1685,12 @@ public sealed class BinaryOperatorNode : PhysicalOperator
             (decimal lm, decimal rm) when rm != 0 => lm % rm,
             (decimal _, decimal _) => throw new XQueryRuntimeException("FOAR0001", "Division by zero"),
             (BigInteger lb, BigInteger rb) when !rb.IsZero =>
-                BigInteger.Remainder(lb, rb) is var r && r >= long.MinValue && r <= long.MaxValue ? (long)r : r,
+                // (object) on the long branch, as in ExactIntegerDivide: without it a remainder in the
+                // long range was returned as a BigInteger.
+                BigInteger.Remainder(lb, rb) is var r && r >= long.MinValue && r <= long.MaxValue ? (object)(long)r : r,
             (BigInteger _, BigInteger _) => throw new XQueryRuntimeException("FOAR0001", "Division by zero"),
+            // x mod -1 is 0; long.MinValue % -1 raised a .NET exception, not an XQuery error.
+            (long _, -1L) => 0L,
             (long ll, long rl) when rl != 0 => ll % rl,
             (long _, long _) => throw new XQueryRuntimeException("FOAR0001", "Division by zero"),
             _ => Convert.ToDouble(pl) % Convert.ToDouble(pr)

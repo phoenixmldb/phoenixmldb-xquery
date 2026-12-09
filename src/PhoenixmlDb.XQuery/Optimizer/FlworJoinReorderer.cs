@@ -128,6 +128,9 @@ public sealed class FlworJoinReorderer
             case FunctionCallExpression fn:
                 foreach (var a in fn.Arguments) Visit(a, deps);
                 break;
+            case KeywordArgument kw:
+                Visit(kw.Value, deps);
+                break;
             case IfExpression iff:
                 Visit(iff.Condition, deps);
                 Visit(iff.Then, deps);

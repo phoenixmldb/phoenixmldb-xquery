@@ -201,10 +201,19 @@ public sealed class AnalyzeStringFunction : XQueryFunction
     /// The result element with no parent, as F&amp;O 3.1 §5.6.5 returns it and Saxon gives it:
     /// empty(analyze-string("ab", "b")/..) was false, ../ reaching the document it was parsed in.
     /// </summary>
-    private static Xdm.Nodes.XdmNode? Parentless(Xdm.Nodes.XdmNode? element)
+    /// <remarks>
+    /// The document it was parsed in no longer lists it either (<paramref name="parsedIn"/>, in a store that can
+    /// change it): an update finds the parent of a target whose Parent is not set in its store's child lists, and
+    /// found that document. An insert before the result went into it instead of raising XUDY0029.
+    /// </remarks>
+    private static Xdm.Nodes.XdmNode? Parentless(Xdm.Nodes.XdmNode? element, object store, NodeId parsedIn)
     {
         if (element is not null)
+        {
             element.Parent = null;
+            if (store is Execution.IUpdatableNodeStore updatable)
+                updatable.RemoveChild(parsedIn, element.Id);
+        }
         return element;
     }
 
@@ -256,7 +265,7 @@ public sealed class AnalyzeStringFunction : XQueryFunction
             typed.DocumentUri = null;
             typed.BaseUri = context.StaticBaseUri;
             if (typed.DocumentElement is { } typedElemId)
-                return ValueTask.FromResult<object?>(Parentless(typedBuilder.GetNode(typedElemId)));
+                return ValueTask.FromResult<object?>(Parentless(typedBuilder.GetNode(typedElemId), typedBuilder, typed.Id));
         }
 
         // Parse the result and convert to proper XDM nodes for XPath navigation
@@ -269,10 +278,10 @@ public sealed class AnalyzeStringFunction : XQueryFunction
             xdmDoc.BaseUri = context.StaticBaseUri;
             // Return the document element (the analyze-string-result element)
             if (xdmDoc.DocumentElement is { } docElemId)
-                return ValueTask.FromResult<object?>(Parentless(builder.GetNode(docElemId)));
+                return ValueTask.FromResult<object?>(Parentless(builder.GetNode(docElemId), builder, xdmDoc.Id));
             return ValueTask.FromResult<object?>(xdmDoc);
         }
-        // Fallback
-        return ValueTask.FromResult<object?>(xmlDoc.DocumentElement);
+        // No store that builds nodes: phx:XPDY9004. It returned a System.Xml element, which is not an XDM item.
+        throw NodeConstruction.NoBuilder(context, "fn:analyze-string", "element node");
     }
 }

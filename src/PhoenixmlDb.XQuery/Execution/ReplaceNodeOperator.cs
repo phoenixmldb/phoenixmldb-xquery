@@ -30,7 +30,7 @@ public sealed class ReplaceNodeOperator : PhysicalOperator
         var targetNode = await UpdateTargets.SingleAsync(Target, context, "replace node expression", "XUTY0008",
             "element, attribute, text, comment or processing instruction",
             static n => n is XdmElement or XdmAttribute or XdmText or XdmComment or XdmProcessingInstruction).ConfigureAwait(false);
-        if (!UpdateTargets.HasParent(targetNode))
+        if (!UpdateTargets.HasParent(targetNode, context))
             throw new XQueryRuntimeException("XUDY0009", "replace node expression: the target has no parent.");
 
         // An attribute is replaced by attributes; other nodes by elements, text, comments and

@@ -55,9 +55,14 @@ public sealed class ResolveQNameFunction : XQueryFunction
         // Handle XdmElement (from RTFs and XDM node store)
         if (elementArg is XdmElement xdmElem)
         {
-            Func<NamespaceId, string?>? nsResolver = null;
-            if (context is Execution.QueryExecutionContext qec)
-                nsResolver = qec.NamespaceResolver;
+            var qec = context as Execution.QueryExecutionContext;
+            // The ancestors and the URIs of a stored element come from its own store; they were
+            // read in the query's store and through its resolver, which give other nodes and
+            // other URIs for the same ids. An element no store holds keeps that path.
+            var parentOf = Execution.AxisNavigationOperator.AncestorReader(xdmElem, null, context.NodeStore);
+            string UriOf(XdmNode owner, NamespaceId id) => owner.Store != null
+                ? Execution.NodeNamespaces.UriOf(owner, id, qec) ?? ""
+                : qec?.NamespaceResolver?.Invoke(id) ?? "";
 
             string namespaceUri;
             if (prefix == "xml")
@@ -68,7 +73,6 @@ public sealed class ResolveQNameFunction : XQueryFunction
             {
                 // Search in-scope namespace declarations (element + ancestors) for the prefix
                 string? found = null;
-                var nodeStore = context.NodeStore;
                 XdmNode? current = xdmElem;
                 while (current != null && found == null)
                 {
@@ -78,13 +82,12 @@ public sealed class ResolveQNameFunction : XQueryFunction
                         {
                             if (nsDecl.Prefix == prefix)
                             {
-                                found = nsResolver?.Invoke(nsDecl.Namespace) ?? "";
+                                found = UriOf(elem2, nsDecl.Namespace);
                                 break;
                             }
                         }
                     }
-                    current = current.Parent.HasValue && nodeStore != null
-                        ? nodeStore.GetNode(current.Parent.Value) as XdmNode : null;
+                    current = current.Parent.HasValue ? parentOf(current.Parent.Value) : null;
                 }
                 if (found == null)
                     throw new Execution.XQueryRuntimeException("FONS0004", $"Prefix '{prefix}' is not declared in the in-scope namespaces");
@@ -94,7 +97,6 @@ public sealed class ResolveQNameFunction : XQueryFunction
             {
                 // No prefix: use the default namespace (element + ancestors)
                 namespaceUri = "";
-                var nodeStore2 = context.NodeStore;
                 XdmNode? current2 = xdmElem;
                 while (current2 != null)
                 {
@@ -104,13 +106,12 @@ public sealed class ResolveQNameFunction : XQueryFunction
                         {
                             if (string.IsNullOrEmpty(nsDecl.Prefix))
                             {
-                                namespaceUri = nsResolver?.Invoke(nsDecl.Namespace) ?? "";
+                                namespaceUri = UriOf(elem3, nsDecl.Namespace);
                                 goto foundDefault;
                             }
                         }
                     }
-                    current2 = current2.Parent.HasValue && nodeStore2 != null
-                        ? nodeStore2.GetNode(current2.Parent.Value) as XdmNode : null;
+                    current2 = current2.Parent.HasValue ? parentOf(current2.Parent.Value) : null;
                 }
                 foundDefault:;
             }

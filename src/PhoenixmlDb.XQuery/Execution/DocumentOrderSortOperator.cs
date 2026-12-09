@@ -31,13 +31,13 @@ public sealed class DocumentOrderSortOperator : PhysicalOperator
         QueryExecutionContext.Trace(context, this);
         var items = new List<object?>();
         var allNodes = true;
-        var seen = new HashSet<(ulong, NodeId)>();
+        var seen = new HashSet<XdmNode>(PhoenixmlDb.XQuery.Execution.NodeIdentity.For(context).Nodes);
         await foreach (var item in Input.ExecuteGuarded(context))
         {
             context.CancellationToken.ThrowIfCancellationRequested();
             if (item is XdmNode node)
             {
-                if (seen.Add(node.DocumentOrderKey))
+                if (seen.Add(node))
                     items.Add(node);
             }
             else
@@ -60,7 +60,7 @@ public sealed class DocumentOrderSortOperator : PhysicalOperator
         // preserve evaluation order.
         if (allNodes && items.Count > 1)
         {
-            items.Sort((a, b) => XdmNode.CompareDocumentOrder((XdmNode)a!, (XdmNode)b!));
+            items.Sort((a, b) => PhoenixmlDb.XQuery.Execution.NodeIdentity.For(context).Compare((XdmNode)a!, (XdmNode)b!));
         }
 
         foreach (var item in items)

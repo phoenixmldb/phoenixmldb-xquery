@@ -35,7 +35,9 @@ public sealed class RootFunction : XQueryFunction
     internal static XdmNode TraverseToRoot(XdmNode node, Ast.ExecutionContext context)
     {
         var current = node;
-        if (context is PhoenixmlDb.XQuery.Execution.QueryExecutionContext qec && qec.NodeProvider != null)
+        // A node of a store is walked in that store also when the query has no node provider; the
+        // walk was skipped then, and the node was its own root.
+        if (context is PhoenixmlDb.XQuery.Execution.QueryExecutionContext qec && (qec.NodeProvider != null || node.Store != null))
         {
             while (current.Parent is { } parentId && parentId != NodeId.None)
             {

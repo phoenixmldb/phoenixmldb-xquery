@@ -32,9 +32,10 @@ public sealed class InScopePrefixesFunction : XQueryFunction
         // namespace:: axis uses, resolving ancestors through the main node store, so the two
         // can never disagree (constructed elements use their complete own declarations; parsed
         // elements walk ancestors honouring xmlns="" undeclarations and the no-inherit marker).
-        var nodeStore = context.NodeStore;
+        // The ancestors are read in the element's own store; an element no store holds keeps the
+        // main node store.
         foreach (var (prefix, _) in Execution.AxisNavigationOperator.GatherInScopeNamespaces(
-            elem, id => nodeStore?.GetNode(id) as XdmNode))
+            elem, Execution.AxisNavigationOperator.AncestorReader(elem, null, context.NodeStore)))
         {
             prefixes.Add(prefix);
         }

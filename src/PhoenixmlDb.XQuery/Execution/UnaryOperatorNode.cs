@@ -133,8 +133,9 @@ public sealed class UnaryOperatorNode : PhysicalOperator
         }
         return value switch
         {
-            int i => -i,
-            long l => -l,
+            // The negation of long.MinValue is outside the long range; it wrapped to long.MinValue.
+            int i => -(long)i,
+            long l => l == long.MinValue ? (object)(-(BigInteger)l) : -l,
             BigInteger bi => -bi,
             float f => -f,
             double d => -d,

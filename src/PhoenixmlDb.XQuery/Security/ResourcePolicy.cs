@@ -166,6 +166,19 @@ public sealed class ResourcePolicy
     {
         var uri = Resolve(uriOrPath, baseUri)
             ?? throw new ResourceAccessDeniedException(uriOrPath, access, "not a valid URI or path");
+        return AuthorizeLocation(uri, access, uriOrPath);
+    }
+
+    /// <summary>
+    /// Checks an absolute URI that is already resolved against this policy and returns the URI to
+    /// open: for a <c>file:</c> URI, its canonical form. Nothing is resolved again, so the location
+    /// that is checked is the location that is opened. Refusals name <paramref name="requested"/>.
+    /// </summary>
+    internal Uri AuthorizeLocation(Uri uri, ResourceAccessKind access, string requested)
+    {
+        ArgumentNullException.ThrowIfNull(uri);
+        if (!uri.IsAbsoluteUri)
+            throw new ResourceAccessDeniedException(requested, access, "it is a relative name and there is no base URI to resolve it against");
         if (uri.IsFile)
         {
             // The refusals below say what was asked for and never where it leads. The canonical
@@ -174,11 +187,11 @@ public sealed class ResourcePolicy
             try { uri = CanonicalFileUri(uri); }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException)
             {
-                throw new ResourceAccessDeniedException(uriOrPath, access, "the path cannot be resolved");
+                throw new ResourceAccessDeniedException(requested, access, "the path cannot be resolved");
             }
         }
         if (!IsAllowed(uri, access))
-            throw new ResourceAccessDeniedException(uriOrPath, access, "it is not allowed by the resource policy");
+            throw new ResourceAccessDeniedException(requested, access, "it is not allowed by the resource policy");
         return uri;
     }
 
@@ -224,6 +237,40 @@ public sealed class ResourcePolicy
             return resolved;
         try { return new Uri(Path.GetFullPath(text)); }
         catch (Exception e) when (e is ArgumentException or NotSupportedException or PathTooLongException or UriFormatException) { return null; }
+    }
+
+    /// <summary>
+    /// The absolute URI of a name in XML (an external entity, an external DTD subset, or the base
+    /// URI of the XML itself), or <c>null</c> if it has none: a relative name needs an absolute
+    /// <paramref name="baseUri"/>, and it is never resolved against the current directory. A path
+    /// counts as absolute only if it is fully qualified; on Windows <c>C:x</c>, <c>\x</c> and
+    /// <c>/x</c> depend on the current drive or directory and have no location.
+    /// </summary>
+    internal static Uri? ResolveDocumentName(string name, Uri? baseUri)
+    {
+        var text = name.Trim();
+        if (text.Length == 0)
+            return null;
+        if (Path.IsPathFullyQualified(text))
+        {
+            try { return new Uri(Path.GetFullPath(text)); }
+            catch (Exception e) when (e is ArgumentException or NotSupportedException or PathTooLongException or UriFormatException) { return null; }
+        }
+        if (Path.IsPathRooted(text))
+            return null;
+        if (HasScheme(text))
+        {
+            if (Uri.TryCreate(text, UriKind.Absolute, out var absolute))
+                return absolute;
+            if (text.StartsWith("file:/", StringComparison.OrdinalIgnoreCase)
+                && !text.StartsWith("file://", StringComparison.OrdinalIgnoreCase)
+                && Uri.TryCreate("file://" + text[5..], UriKind.Absolute, out var oneSlash))
+                return oneSlash;
+            return null;
+        }
+        return baseUri is { IsAbsoluteUri: true } && Uri.TryCreate(baseUri, text, out var combined) && combined.IsAbsoluteUri
+            ? combined
+            : null;
     }
 
     /// <summary>

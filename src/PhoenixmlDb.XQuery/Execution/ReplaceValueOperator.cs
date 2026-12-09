@@ -23,8 +23,8 @@ public sealed class ReplaceValueOperator : PhysicalOperator
     {
         QueryExecutionContext.Trace(context, this);
         // XQUF 3.0 §5.3.2. The new value as the content of a text node constructor: every item
-        // atomized, the strings joined with a space. Only the first item was taken, unatomized,
-        // and a node became the text of its .NET object.
+        // atomized, the strings joined with a space. Only the first item was taken, and the later
+        // items were lost.
         var text = new StringBuilder();
         var items = new List<object?>();
         await foreach (var item in Value.ExecuteGuarded(context))

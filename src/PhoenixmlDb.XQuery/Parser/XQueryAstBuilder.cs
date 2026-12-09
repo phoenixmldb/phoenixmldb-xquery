@@ -955,12 +955,14 @@ internal sealed class XQueryAstBuilder : XQueryParserBaseVisitor<XQueryExpressio
 
         // XQST0060: if default function namespace is empty, unprefixed function decls are illegal.
         bool defaultFnNsIsEmpty = false;
+        var defaultFunctionNamespace = "http://www.w3.org/2005/xpath-functions";
         foreach (var defNs in prolog.defaultNamespaceDecl())
         {
             if (defNs.KW_FUNCTION() != null)
             {
                 var uri = UnquoteString(defNs.StringLiteral().GetText());
                 if (string.IsNullOrEmpty(uri)) defaultFnNsIsEmpty = true;
+                defaultFunctionNamespace = uri;
             }
         }
 
@@ -978,12 +980,19 @@ internal sealed class XQueryAstBuilder : XQueryParserBaseVisitor<XQueryExpressio
             if (!hasPrefix && defaultFnNsIsEmpty)
                 throw new XQueryParseException(
                     $"XQST0060: Function '{fd.Name.LocalName}' declaration has no namespace (default function namespace is empty)");
-            // Dedup by (prefix, localname, arity) since namespace IDs are not yet resolved
-            // at parse time; a Q{uri}local name by its URI. A Q{} name has no prefix, so
-            // Q{urn:a}f and Q{urn:b}f were one signature and their module was refused.
-            var sig = fd.Name.ExpandedNamespace is { } declaredUri
+            // Dedup by expanded name and arity (XQuery 3.1 §4.18): the namespace URI, which the
+            // prolog's namespace declarations (read above, before any function declaration) give
+            // for a prefix, and the default function namespace for a name with none. Compared by
+            // prefix, a:f and Q{urn:x}f, or a:f and b:f with a and b bound to one URI, were two
+            // functions, and a call ran the later one. A prefix with no binding keeps its spelling
+            // (it is an error of its own).
+            var declaredUri = fd.Name.ExpandedNamespace
+                ?? (hasPrefix
+                    ? (_prologNamespaces.TryGetValue(fd.Name.Prefix!, out var boundUri) ? boundUri : null)
+                    : defaultFunctionNamespace);
+            var sig = declaredUri is not null
                 ? $"Q{{{declaredUri}}}{fd.Name.LocalName}#{fd.Parameters.Count}"
-                : $"{(fd.Name.Prefix ?? string.Empty)}:{fd.Name.LocalName}#{fd.Parameters.Count}";
+                : $"{fd.Name.Prefix}:{fd.Name.LocalName}#{fd.Parameters.Count}";
             if (!seenFunctionSigs.Add(sig))
                 throw new XQueryParseException(
                     $"XQST0034: Duplicate function declaration for {fd.Name.LocalName}#{fd.Parameters.Count}");
@@ -5447,10 +5456,15 @@ internal sealed class XQueryAstBuilder : XQueryParserBaseVisitor<XQueryExpressio
                     attributeNamespace = "";
                 else if (!string.IsNullOrEmpty(attrQName.Prefix))
                 {
+                    // An undeclared prefix is XPST0081, as in a path's kind test; the name was
+                    // left with no namespace, which matched any.
+                    ValidateKindTestPrefix(attrQName.Prefix, "attribute");
                     if (_directElemPrefixes.TryGetValue(attrQName.Prefix, out var dirUri))
                         attributeNamespace = dirUri;
                     else if (_prologNamespaces.TryGetValue(attrQName.Prefix, out var prologUri))
                         attributeNamespace = prologUri;
+                    else
+                        attributeNamespace = HostTypeNamePrefix(attrQName.Prefix, "attribute");
                 }
             }
             // Extract type annotation
@@ -5639,6 +5653,24 @@ internal sealed class XQueryAstBuilder : XQueryParserBaseVisitor<XQueryExpressio
         return sequenceType;
     }
 
+    /// <summary>
+    /// The namespace a host language (XSLT) binds <paramref name="prefix"/> to, for an element or
+    /// attribute name in a sequence type whose prefix the query does not declare. The prefix was not
+    /// resolved, and the name matched any namespace. With a host resolver, a prefix it does not bind
+    /// (other than the built-in ones) is XPST0081; without one, null (no host: the query's own checks
+    /// apply).
+    /// </summary>
+    private string? HostTypeNamePrefix(string prefix, string kindTestName)
+    {
+        if (TypeNamespaceResolver is not { } host)
+            return null;
+        if (host(prefix) is { Length: > 0 } uri)
+            return uri;
+        if (prefix is "xs" or "xsi" or "fn" or "math" or "map" or "array" or "xml")
+            return null;
+        throw new XQueryParseException($"XPST0081: Namespace prefix '{prefix}' in {kindTestName}() test is not declared");
+    }
+
     /// <summary>The name, its namespace, and the type of an element test, as a sequence type holds them.</summary>
     private (string? Name, string? Namespace, PhoenixmlDb.Xdm.XdmTypeName? Type, bool Nillable) ElementTestParts(
         XQueryParserType.ElementTestContext elemTest)
@@ -5659,10 +5691,28 @@ internal sealed class XQueryAstBuilder : XQueryParserBaseVisitor<XQueryExpressio
                     elementNamespace = elemQName.ExpandedNamespace;
                 else if (!string.IsNullOrEmpty(elemQName.Prefix))
                 {
+                    // An undeclared prefix is XPST0081, as in a path's kind test; the name was
+                    // left with no namespace, which matched any.
+                    ValidateKindTestPrefix(elemQName.Prefix, "element");
                     if (_directElemPrefixes.TryGetValue(elemQName.Prefix, out var dirUri))
                         elementNamespace = dirUri;
                     else if (_prologNamespaces.TryGetValue(elemQName.Prefix, out var prologUri))
                         elementNamespace = prologUri;
+                    else
+                        elementNamespace = HostTypeNamePrefix(elemQName.Prefix, "element");
+                }
+                else if (!NamespaceAxisAvailable)
+                {
+                    // An unprefixed element name in XQuery is in the default element namespace, or in
+                    // no namespace without one (XQuery 3.1 §3.1.2). It held no namespace, which a
+                    // test reads as any namespace: element(x) matched x of every namespace.
+                    elementNamespace = _defaultElementNamespace ?? "";
+                }
+                else if (TypeNamespaceResolver is { } host)
+                {
+                    // In a host language's expression (XSLT), the host's default namespace for
+                    // elements and types (xpath-default-namespace), or no namespace without one.
+                    elementNamespace = host("") ?? "";
                 }
             }
             // Extract type annotation (second eqName, or first when STAR)

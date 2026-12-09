@@ -15,8 +15,12 @@ namespace PhoenixmlDb.XQuery.Execution;
 /// <para>
 /// <see cref="QueryEngine"/> is the primary entry point for compiling and executing XQuery expressions
 /// against PhoenixmlDb storage or any custom data source. Create a single engine instance and reuse it
-/// across queries — the engine itself is stateless and thread-safe. Each query execution creates its own
-/// <see cref="QueryExecutionContext"/> internally, so concurrent queries do not interfere with each other.
+/// across queries: one engine can run many queries at the same time, and each execution creates its own
+/// <see cref="QueryExecutionContext"/>. The engine's schema provider is shared by its queries: a query that
+/// runs with a lower <see cref="CompilationOptions.RegexMatchTimeout"/> lowers the provider's pattern limit
+/// for every later query (see <see cref="XsdSchemaProvider.PatternMatchTimeout"/>). A query that imports a
+/// schema the provider does not yet hold can add it to the provider in place, which is not safe while
+/// other queries that use the same provider run.
 /// </para>
 /// <para>
 /// The engine supports three execution patterns:
@@ -724,8 +728,10 @@ public sealed class CompilationOptions
     /// pattern that backtracks catastrophically runs for as long as those values make it. A
     /// schema that runs past the limit is refused (XQST0059). Hosts that compile untrusted
     /// queries should set this to the same value as
-    /// <see cref="QueryExecutionLimits.RegexMatchTimeout"/>. The limit stays on the engine's
-    /// schema provider, which only ever tightens it. Default <c>null</c>: no limit is set here.
+    /// <see cref="QueryExecutionLimits.RegexMatchTimeout"/>. A lower limit lowers the limit of the
+    /// engine's schema provider for every later query that uses it, and the limit stays lowered
+    /// (see <see cref="XsdSchemaProvider.PatternMatchTimeout"/>). Default <c>null</c>: no limit is
+    /// set here.
     /// </summary>
     public TimeSpan? RegexMatchTimeout { get; init; }
 

@@ -175,10 +175,17 @@ public static class PendingUpdateApplicator
     {
         if (!pul.HasUpdates)
             return;
-        RequireCompatible(pul);
+        var content = PrepareContent(pul, target => target.Store switch
+        {
+            IUpdatableNodeStore own => own,
+            null => context.NodeStore as IUpdatableNodeStore,
+            _ => null,
+        });
+        var parents = FindParents(content, target => StoreOf(target, context));
+        RequireCompatible(content, context, parents);
         var byStore = new List<(IUpdatableNodeStore Store, PendingUpdateList Updates)>();
         var puts = new List<(PutPrimitive Put, Uri Authorized, Security.ResourcePolicy Policy)>();
-        foreach (var primitive in pul.Primitives)
+        foreach (var primitive in content.Primitives)
         {
             // upd:put changes no node; it is applied last (XQUF 3.0 §8.2.3), and authorised now,
             // before any store is changed.
@@ -207,17 +214,8 @@ public static class PendingUpdateApplicator
             // A document the host marked read-only (XdmDocumentStore.MarkReadOnly), such as a
             // database's stored document loaded for a query: the store can be updated, its
             // document cannot.
-            if (target is not null && store is XdmDocumentStore documents
-                && documents.ReadOnlyDocumentOf(target) is { } readOnly)
-            {
-                throw new XQueryRuntimeException("XUDY9001",
-                    $"The target of an update ({target.NodeKind} node) is in a read-only document"
-                    + $"{(readOnly.DocumentUri is { } uri ? $" ({uri})" : "")}; nothing was changed")
-                {
-                    ErrorNamespaceUri = PhxErrorNamespace,
-                    ErrorPrefix = "phx",
-                };
-            }
+            if (target is not null && store is XdmDocumentStore documents)
+                RequireNotReadOnly(target, documents);
             var at = byStore.FindIndex(g => ReferenceEquals(g.Store, store));
             if (at < 0)
             {
@@ -232,9 +230,29 @@ public static class PendingUpdateApplicator
         var prepared = byStore.Select(g => (g.Store, g.Updates, Renames: RenamesOf(g.Updates, g.Store))).ToList();
         pul.Clear();
         foreach (var (store, updates, renames) in prepared)
-            Apply(updates, store, renames);
+            Apply(updates, store, renames, parents);
         foreach (var (put, authorized, policy) in puts)
             ApplyPut(put, authorized, policy, context);
+    }
+
+    /// <summary>
+    /// <c>phx:XUDY9001</c> when <paramref name="target"/> is in a document the host marked read-only
+    /// (<see cref="XdmDocumentStore.MarkReadOnly"/>): through the node's own parents, or through the
+    /// parents of the node <paramref name="documents"/> holds under its id, which is the node an update
+    /// of the target changes.
+    /// </summary>
+    private static void RequireNotReadOnly(XdmNode target, XdmDocumentStore documents)
+    {
+        var readOnly = documents.ReadOnlyDocumentOf(target);
+        if (readOnly is null && !documents.HoldsReadOnly(target.Id, out readOnly))
+            return;
+        throw new XQueryRuntimeException("XUDY9001",
+            $"The target of an update ({target.NodeKind} node) is in a read-only document"
+            + $"{(readOnly?.DocumentUri is { } uri ? $" ({uri})" : "")}; nothing was changed")
+        {
+            ErrorNamespaceUri = PhxErrorNamespace,
+            ErrorPrefix = "phx",
+        };
     }
 
     /// <summary>
@@ -337,7 +355,12 @@ public static class PendingUpdateApplicator
     /// replacements of one node's value (or content) XUDY0017. Without the check the last
     /// rename won, the first replacement won, and the last value won, silently (BUGS.md #128).
     /// </summary>
-    internal static void RequireCompatible(PendingUpdateList pul)
+    /// <param name="pul">The updates.</param>
+    /// <param name="context">The context of the run that collected them: the names and the owners of the
+    /// nodes that no store holds (the copies of a copy modify expression) are read in its stores.</param>
+    /// <param name="parents">The parents of the targets, found before the checks (<see cref="UpdateParents"/>); <c>null</c>:
+    /// each node's own Parent.</param>
+    internal static void RequireCompatible(PendingUpdateList pul, QueryExecutionContext? context, UpdateParents? parents = null)
     {
         var seen = new HashSet<(Type Kind, object? Store, NodeId Id)>();
         foreach (var primitive in pul.Primitives)
@@ -362,8 +385,8 @@ public static class PendingUpdateApplicator
                 throw new XQueryRuntimeException(code, $"One {target.NodeKind} node is {what} twice by one query or modify clause");
             }
         }
-        RequireDistinctAttributeNames(pul);
-        RequireCompatibleNamespaceBindings(pul);
+        RequireDistinctAttributeNames(pul, context, parents);
+        RequireCompatibleNamespaceBindings(pul, context, parents);
 
         // Two puts to one URI (XQUF 3.0 §5.8, upd:mergeUpdates): the URIs are absolute; a file that
         // fn:put authorised (no host resolver) is canonical.
@@ -381,7 +404,7 @@ public static class PendingUpdateApplicator
     /// new name of one of its attributes. Each expression checks its own against the element's
     /// namespaces (XUDY0023); two expressions could still bind one prefix to two URIs.
     /// </summary>
-    private static void RequireCompatibleNamespaceBindings(PendingUpdateList pul)
+    private static void RequireCompatibleNamespaceBindings(PendingUpdateList pul, QueryExecutionContext? context, UpdateParents? parents)
     {
         Dictionary<(object? Store, NodeId Id), Dictionary<string, string>>? bindings = null;
 
@@ -390,7 +413,7 @@ public static class PendingUpdateApplicator
             if (owner is null || binding is not { } b)
                 return;
             bindings ??= [];
-            var key = ((object?)owner.Store, owner.Id);
+            var key = OwnerKey(owner);
             if (!bindings.TryGetValue(key, out var onElement))
                 bindings[key] = onElement = new Dictionary<string, string>(StringComparer.Ordinal);
             if (onElement.TryGetValue(b.Prefix, out var other) && other != b.Uri)
@@ -398,27 +421,24 @@ public static class PendingUpdateApplicator
             onElement[b.Prefix] = b.Uri;
         }
 
-        static XdmElement? Parent(XdmNode node)
-            => node.Parent is { } parent && parent != NodeId.None ? node.Store?.GetNode(parent) as XdmElement : null;
-
         foreach (var primitive in pul.Primitives)
         {
             switch (primitive)
             {
                 case InsertPrimitive insert when insert.Target is XdmNode target:
-                    var owner = insert.Position is InsertPosition.Before or InsertPosition.After ? Parent(target) : target as XdmElement;
+                    var owner = insert.Position is InsertPosition.Before or InsertPosition.After ? OwnerOf(target, context, parents) : target as XdmElement;
                     foreach (var attribute in GetSourceNodes(insert.Source).OfType<XdmAttribute>())
-                        Bind(owner, UpdateTargets.ImpliedBinding(attribute));
+                        Bind(owner, UpdateTargets.ImpliedBinding(attribute, context));
                     break;
                 case ReplaceNodePrimitive replace when replace.Target is XdmAttribute attribute:
                     foreach (var replacement in GetSourceNodes(replace.Replacement).OfType<XdmAttribute>())
-                        Bind(Parent(attribute), UpdateTargets.ImpliedBinding(replacement));
+                        Bind(OwnerOf(attribute, context, parents), UpdateTargets.ImpliedBinding(replacement, context));
                     break;
                 case RenamePrimitive rename when rename.Target is XdmElement or XdmAttribute:
                     var node = (XdmNode)rename.Target;
                     var uri = rename.NewName.ResolvedNamespace
-                        ?? (rename.NewName.Namespace == NamespaceId.None ? "" : node.Store?.GetNamespaceUri(rename.NewName.Namespace) ?? "");
-                    Bind(node as XdmElement ?? Parent(node), UpdateTargets.ImpliedBinding(rename.NewName.Prefix, uri, node is XdmElement));
+                        ?? UpdateTargets.NamespaceUriOf(node, rename.NewName.Namespace, context);
+                    Bind(node as XdmElement ?? OwnerOf(node, context, parents), UpdateTargets.ImpliedBinding(rename.NewName.Prefix, uri, node is XdmElement));
                     break;
             }
         }
@@ -429,7 +449,7 @@ public static class PendingUpdateApplicator
     /// element may not end with two attributes of the same name. Checked on the whole list before
     /// anything changes; the second attribute was added beside the first.
     /// </summary>
-    private static void RequireDistinctAttributeNames(PendingUpdateList pul)
+    private static void RequireDistinctAttributeNames(PendingUpdateList pul, QueryExecutionContext? context, UpdateParents? parents)
     {
         Dictionary<(object? Store, NodeId Id), (XdmElement Element, HashSet<NodeId> Removed, List<(string Uri, string Local)> Added)>? changes = null;
 
@@ -438,7 +458,7 @@ public static class PendingUpdateApplicator
             if (owner is null)
                 return;
             changes ??= [];
-            var key = ((object?)owner.Store, owner.Id);
+            var key = OwnerKey(owner);
             if (!changes.TryGetValue(key, out var change))
                 changes[key] = change = (owner, [], []);
             if (removed is not null)
@@ -453,32 +473,35 @@ public static class PendingUpdateApplicator
                 case InsertPrimitive insert when insert.Target is XdmNode target:
                     var attributes = GetSourceNodes(insert.Source).OfType<XdmAttribute>().ToList();
                     if (attributes.Count > 0)
-                        Change(insert.Position is InsertPosition.Before or InsertPosition.After ? ParentElement(target) : target as XdmElement,
-                            null, attributes.Select(NameOf));
+                        Change(insert.Position is InsertPosition.Before or InsertPosition.After ? OwnerOf(target, context, parents) : target as XdmElement,
+                            null, attributes.Select(NameOf).ToList());
                     break;
                 case ReplaceNodePrimitive replace when replace.Target is XdmAttribute attribute:
-                    Change(ParentElement(attribute), attribute,
-                        GetSourceNodes(replace.Replacement).OfType<XdmAttribute>().Select(NameOf));
+                    Change(OwnerOf(attribute, context, parents), attribute,
+                        GetSourceNodes(replace.Replacement).OfType<XdmAttribute>().Select(NameOf).ToList());
                     break;
                 case RenamePrimitive rename when rename.Target is XdmAttribute attribute:
                     var uri = rename.NewName.ResolvedNamespace
-                        ?? (rename.NewName.Namespace == NamespaceId.None ? "" : attribute.Store?.GetNamespaceUri(rename.NewName.Namespace) ?? "");
-                    Change(ParentElement(attribute), attribute, [(uri, rename.NewName.LocalName)]);
+                        ?? UpdateTargets.NamespaceUriOf(attribute, rename.NewName.Namespace, context);
+                    Change(OwnerOf(attribute, context, parents), attribute, [(uri, rename.NewName.LocalName)]);
                     break;
                 case DeletePrimitive delete when delete.Target is XdmAttribute attribute:
-                    Change(ParentElement(attribute), attribute, []);
+                    Change(OwnerOf(attribute, context, parents), attribute, []);
                     break;
             }
         }
         if (changes is null)
             return;
 
+        // The attributes the element ends with: its own that no update removes, replaces or renames,
+        // and every one the updates add. An element no store holds (a copy) has its attributes in the
+        // context's stores; they were not seen, and a second attribute of one name was let through.
         foreach (var (element, removed, added) in changes.Values)
         {
             var names = new HashSet<(string Uri, string Local)>();
             foreach (var id in element.Attributes)
             {
-                if (!removed.Contains(id) && element.Store?.GetNode(id) is XdmAttribute existing)
+                if (!removed.Contains(id) && NodeIn(element, id, context) is XdmAttribute existing)
                     names.Add(NameOf(existing));
             }
             foreach (var name in added)
@@ -490,30 +513,121 @@ public static class PendingUpdateApplicator
             }
         }
 
-        static (string Uri, string Local) NameOf(XdmAttribute attribute)
-            => (attribute.Namespace == NamespaceId.None ? "" : attribute.Store?.GetNamespaceUri(attribute.Namespace) ?? "", attribute.LocalName);
-
-        static XdmElement? ParentElement(XdmNode node)
-            => node.Parent is { } parent && parent != NodeId.None ? node.Store?.GetNode(parent) as XdmElement : null;
+        (string Uri, string Local) NameOf(XdmAttribute attribute)
+            => (UpdateTargets.NamespaceUriOf(attribute, attribute.Namespace, context), attribute.LocalName);
     }
+
+    /// <summary>
+    /// The node <paramref name="id"/> of the tree of <paramref name="from"/>: from the node's own store,
+    /// or, for a node no store holds (a copy of a copy modify expression), from the context's stores,
+    /// as <see cref="QueryExecutionContext.LoadNode(XdmNode, NodeId)"/> finds it. Read in the node's
+    /// store alone, a node with no store had no parent and no attributes, and its updates were not
+    /// checked against each other.
+    /// </summary>
+    private static XdmNode? NodeIn(XdmNode from, NodeId id, QueryExecutionContext? context)
+        => from.Store is { } own ? own.GetNode(id) : context?.LoadNode(from, id);
+
+    /// <summary>
+    /// The element that holds <paramref name="node"/>, or <c>null</c>. With <paramref name="parents"/>, a node
+    /// whose Parent is not set has the parent its store lists (<see cref="UpdateParents"/>).
+    /// </summary>
+    private static XdmElement? OwnerOf(XdmNode node, QueryExecutionContext? context, UpdateParents? parents)
+    {
+        var parent = parents is null
+            ? (UpdateTargets.HasParent(node) ? node.Parent : null)
+            : parents.Of(node, StoreOf(node, context));
+        return parent is { } id ? NodeIn(node, id, context) as XdmElement : null;
+    }
+
+    /// <summary>The store an update of <paramref name="node"/> changes: its own, or the context's for a node with none.</summary>
+    private static IUpdatableNodeStore? StoreOf(XdmNode node, QueryExecutionContext? context) => node.Store switch
+    {
+        IUpdatableNodeStore own => own,
+        null => context?.NodeStore as IUpdatableNodeStore,
+        _ => null,
+    };
+
+    /// <summary>
+    /// The parents of the targets whose parent an update reads (an insert before or after, a delete, a replace
+    /// node, a replace value of a text node), found before any check that reads them and before any change:
+    /// two parents of one node (<c>phx:XUDY9002</c>) change nothing.
+    /// </summary>
+    private static UpdateParents FindParents(PendingUpdateList pul, Func<XdmNode, IUpdatableNodeStore?> storeOf)
+    {
+        var parents = new UpdateParents();
+        foreach (var primitive in pul.Primitives)
+        {
+            if (TargetWhoseParentIsRead(primitive) is { } target)
+                parents.Of(target, storeOf(target));
+        }
+        return parents;
+    }
+
+    private static XdmNode? TargetWhoseParentIsRead(UpdatePrimitive primitive) => primitive switch
+    {
+        InsertPrimitive { Target: XdmNode t, Position: InsertPosition.Before or InsertPosition.After } => t,
+        DeletePrimitive { Target: XdmNode t } => t,
+        ReplaceNodePrimitive { Target: XdmNode t } => t,
+        ReplaceValuePrimitive { Target: XdmText t } => t,
+        _ => null,
+    };
+
+    /// <summary>
+    /// The key of one element in the checks of a list: its store and its id; for an element no store
+    /// holds, the element object itself, as the ids of two such trees can be equal.
+    /// </summary>
+    private static (object? Store, NodeId Id) OwnerKey(XdmElement owner)
+        => ((object?)owner.Store ?? owner, owner.Id);
 
     /// <summary>
     /// Applies a PUL to a node store. Returns the number of primitives applied.
     /// </summary>
     /// <remarks>
-    /// Makes none of the checks of <see cref="ApplyUpdates"/>, and does not empty the list. The store is
-    /// asked for the namespace ids of the new names, as there, before this method changes it.
+    /// Makes none of the checks of <see cref="ApplyUpdates"/> between updates, and does not empty the
+    /// list. The content of each insert and replace is made as the update expressions make it, with
+    /// their errors (XQTY0105, XUTY0004, XUTY0010, XUTY0011, FOTY0013), before the store is changed.
+    /// The store is asked for the namespace ids of the new names, as there, before this method
+    /// changes it.
+    /// <para>
+    /// With an <see cref="XdmDocumentStore"/>, a target in a document the host marked read-only
+    /// (<see cref="XdmDocumentStore.MarkReadOnly"/>) raises <c>phx:XUDY9001</c> before the store is
+    /// asked for anything, and nothing is changed, as in <see cref="ApplyUpdates"/>.
+    /// </para>
     /// </remarks>
     public static int Apply(PendingUpdateList pul, IUpdatableNodeStore store)
-        => pul.HasUpdates ? Apply(pul, store, RenamesOf(pul, store)) : 0;
-
-    private static int Apply(PendingUpdateList pul, IUpdatableNodeStore store, List<(RenamePrimitive Rename, NamespaceId Namespace)> renames)
     {
+        if (!pul.HasUpdates)
+            return 0;
+        var content = PrepareContent(pul, _ => store);
+        var parents = FindParents(content, _ => store);
+        if (store is XdmDocumentStore documents)
+        {
+            foreach (var primitive in content.Primitives)
+            {
+                if (primitive.Target is XdmNode target)
+                    RequireNotReadOnly(target, documents);
+            }
+        }
+        return Apply(content, store, RenamesOf(content, store), parents);
+    }
+
+    private static int Apply(PendingUpdateList pul, IUpdatableNodeStore store, List<(RenamePrimitive Rename, NamespaceId Namespace)> renames,
+        UpdateParents parents)
+    {
+        // Before the first write: the content the list adds can be read in full, so that a list it
+        // cannot complete changes nothing.
+        RequireContentReadable(pul, store);
+        // Then the content becomes the store's own (imported, or copied), still before the first
+        // write: what can refuse it (an unknown namespace id, a node kind that cannot be copied) is
+        // raised while the stored tree is as it was.
+        if (store is XdmDocumentStore documents)
+            pul = OwnContent(pul, documents);
+
         var applied = new HashSet<UpdatePrimitive>(ReferenceEqualityComparer.Instance);
         var inserts = pul.Primitives.OfType<InsertPrimitive>().ToList();
         var replaceValues = pul.Primitives.OfType<ReplaceValuePrimitive>().ToList();
         // Read before anything changes: a deleted or replaced node's parent is known from it.
-        var changedParents = ParentsWhoseChildrenChange(pul);
+        var changedParents = ParentsWhoseChildrenChange(pul, store, parents);
 
         // XQUF 3.0 §8.2.3 upd:applyUpdates, in its order. The inserts were applied in the order of
         // the list, so a node inserted as first or as last, or before or after a child, came before
@@ -522,8 +636,8 @@ public static class PendingUpdateApplicator
         // 1. upd:insertInto, upd:insertAttributes, upd:replaceValue, upd:rename.
         foreach (var prim in inserts)
         {
-            if (ApplyInsertedAttributes(prim, store)) applied.Add(prim);
-            if (prim.Position == InsertPosition.Into && ApplyInsert(prim, store)) applied.Add(prim);
+            if (ApplyInsertedAttributes(prim, store, parents)) applied.Add(prim);
+            if (prim.Position == InsertPosition.Into && ApplyInsert(prim, store, parents)) applied.Add(prim);
         }
         foreach (var prim in replaceValues)
         {
@@ -537,13 +651,13 @@ public static class PendingUpdateApplicator
         // 2. upd:insertBefore, upd:insertAfter, upd:insertIntoAsFirst, upd:insertIntoAsLast.
         foreach (var prim in inserts)
         {
-            if (prim.Position != InsertPosition.Into && ApplyInsert(prim, store)) applied.Add(prim);
+            if (prim.Position != InsertPosition.Into && ApplyInsert(prim, store, parents)) applied.Add(prim);
         }
 
         // 3. upd:replaceNode.
         foreach (var prim in pul.Primitives.OfType<ReplaceNodePrimitive>())
         {
-            if (ApplyReplaceNode(prim, store)) applied.Add(prim);
+            if (ApplyReplaceNode(prim, store, parents)) applied.Add(prim);
         }
 
         // 4. upd:replaceElementContent (replace value of node of an element).
@@ -555,7 +669,7 @@ public static class PendingUpdateApplicator
         // 5. upd:delete.
         foreach (var prim in pul.Primitives.OfType<DeletePrimitive>())
         {
-            if (ApplyDelete(prim, store)) applied.Add(prim);
+            if (ApplyDelete(prim, store, parents)) applied.Add(prim);
         }
 
         // upd:applyUpdates, after the primitives: "If, as a net result of the above steps, the
@@ -577,25 +691,25 @@ public static class PendingUpdateApplicator
     /// delete, a replace node and a replace value of a text node. In the order of the list, each once.
     /// (A replace element content leaves at most one text child, never empty.)
     /// </summary>
-    private static List<NodeId> ParentsWhoseChildrenChange(PendingUpdateList pul)
+    private static List<NodeId> ParentsWhoseChildrenChange(PendingUpdateList pul, IUpdatableNodeStore store, UpdateParents parents)
     {
-        var parents = new List<NodeId>();
+        var changed = new List<NodeId>();
         var seen = new HashSet<NodeId>();
         foreach (var primitive in pul.Primitives)
         {
             var parent = primitive switch
             {
                 InsertPrimitive { Target: XdmNode target, Position: InsertPosition.Into or InsertPosition.AsFirstInto or InsertPosition.AsLastInto } => target.Id,
-                InsertPrimitive { Target: XdmNode target } => target.Parent,
-                DeletePrimitive { Target: XdmNode target and not XdmAttribute } => target.Parent,
-                ReplaceNodePrimitive { Target: XdmNode target and not XdmAttribute } => target.Parent,
-                ReplaceValuePrimitive { Target: XdmText target } => target.Parent,
+                InsertPrimitive { Target: XdmNode target } => parents.Of(target, store),
+                DeletePrimitive { Target: XdmNode target and not XdmAttribute } => parents.Of(target, store),
+                ReplaceNodePrimitive { Target: XdmNode target and not XdmAttribute } => parents.Of(target, store),
+                ReplaceValuePrimitive { Target: XdmText target } => parents.Of(target, store),
                 _ => null,
             };
             if (parent is { } id && id != NodeId.None && seen.Add(id))
-                parents.Add(id);
+                changed.Add(id);
         }
-        return parents;
+        return changed;
     }
 
     /// <summary>
@@ -665,14 +779,14 @@ public static class PendingUpdateApplicator
     /// (upd:insertAttributes, phase 1): the target for into / as first / as last, the target's
     /// parent for before / after. BUGS.md #126.
     /// </summary>
-    private static bool ApplyInsertedAttributes(InsertPrimitive prim, IUpdatableNodeStore store)
+    private static bool ApplyInsertedAttributes(InsertPrimitive prim, IUpdatableNodeStore store, UpdateParents parents)
     {
         if (prim.Target is not XdmNode target || store is not IAttributeUpdates attributeStore)
             return false;
         var attributes = GetSourceNodes(prim.Source).OfType<XdmAttribute>().ToList();
         if (attributes.Count == 0)
             return false;
-        var owner = prim.Position is InsertPosition.Before or InsertPosition.After ? target.Parent : target.Id;
+        var owner = prim.Position is InsertPosition.Before or InsertPosition.After ? parents.Of(target, store) : target.Id;
         if (owner is not { } ownerId)
             return false;
         attributeStore.InsertAttributes(ownerId, attributes);
@@ -680,7 +794,7 @@ public static class PendingUpdateApplicator
     }
 
     /// <summary>The nodes of an insertion that are not attributes, as children (or siblings) of the target.</summary>
-    private static bool ApplyInsert(InsertPrimitive prim, IUpdatableNodeStore store)
+    private static bool ApplyInsert(InsertPrimitive prim, IUpdatableNodeStore store, UpdateParents parents)
     {
         if (prim.Target is not XdmNode target) return false;
         var sourceNodes = GetSourceNodes(prim.Source);
@@ -710,8 +824,7 @@ public static class PendingUpdateApplicator
 
             case InsertPosition.Before:
             case InsertPosition.After:
-                if (!target.Parent.HasValue) return false;
-                var parentId = target.Parent.Value;
+                if (parents.Of(target, store) is not { } parentId) return false;
                 var children = store.GetChildren(parentId);
                 var idx = -1;
                 for (var i = 0; i < children.Count; i++)
@@ -732,6 +845,50 @@ public static class PendingUpdateApplicator
     }
 
     /// <summary>
+    /// Content with no store of its own (a host made it) is read in <paramref name="store"/>: its
+    /// attributes and descendants are ids of that store. One that the store does not have cannot be
+    /// read anywhere; that is FODC0002, raised before any change to the stored tree. (The inserted
+    /// element was registered with its child missing, and a later step could fail after the
+    /// writes.)
+    /// </summary>
+    private static void RequireContentReadable(PendingUpdateList pul, IUpdatableNodeStore store)
+    {
+        foreach (var prim in pul.Primitives)
+        {
+            var source = prim switch
+            {
+                InsertPrimitive insert => insert.Source,
+                ReplaceNodePrimitive replace => replace.Replacement,
+                _ => null,
+            };
+            if (source is null) continue;
+            foreach (var node in GetSourceNodes(source))
+            {
+                if (node.Store is not null || ReferenceEquals(store.GetNode(node.Id), node))
+                    continue;
+                var pending = new Stack<XdmNode>();
+                pending.Push(node);
+                while (pending.Count > 0)
+                {
+                    IEnumerable<NodeId> ids = pending.Pop() switch
+                    {
+                        XdmElement e => e.Attributes.Concat(e.Children),
+                        XdmDocument d => d.Children,
+                        _ => [],
+                    };
+                    foreach (var id in ids)
+                    {
+                        var held = store.GetNode(id)
+                            ?? throw new XQueryRuntimeException("FODC0002",
+                                $"Node {node.Id.Value} ({node.GetType().Name}) has no store, and the target store does not have its descendant or attribute {id.Value}; nothing was changed.");
+                        pending.Push(held);
+                    }
+                }
+            }
+        }
+    }
+
+    /// <summary>
     /// Adds <paramref name="node"/> to <paramref name="store"/> as a child of <paramref name="parent"/>
     /// and returns its id there. The parent is set on the node the store holds, after it is added: a
     /// store copies a node of another store (<see cref="XdmDocumentStore"/>), and that node keeps its
@@ -745,19 +902,24 @@ public static class PendingUpdateApplicator
         return id;
     }
 
-    private static bool ApplyDelete(DeletePrimitive prim, IUpdatableNodeStore store)
+    private static bool ApplyDelete(DeletePrimitive prim, IUpdatableNodeStore store, UpdateParents parents)
     {
         if (prim.Target is not XdmNode target) return false;
-        if (target.Parent.HasValue && target.Parent.Value != NodeId.None)
-            store.RemoveChild(target.Parent.Value, target.Id);
+        // A node with no parent is not deleted (XQUF 3.0 upd:delete; the delete expression adds no update for
+        // it): it was removed from its store, which a host that holds it still reads. A node with a parent
+        // leaves its parent's children first, also when its Parent was not set; it was removed from the
+        // store while the parent still listed it.
+        if (parents.Of(target, store) is not { } parent)
+            return false;
+        store.RemoveChild(parent, target.Id);
         store.RemoveNode(target.Id);
         return true;
     }
 
-    private static bool ApplyReplaceNode(ReplaceNodePrimitive prim, IUpdatableNodeStore store)
+    private static bool ApplyReplaceNode(ReplaceNodePrimitive prim, IUpdatableNodeStore store, UpdateParents parents)
     {
         if (prim.Target is not XdmNode target) return false;
-        if (!target.Parent.HasValue) return false;
+        if (parents.Of(target, store) is not { } parentId) return false;
 
         // An empty replacement is allowed (upd:replaceNode takes "zero or more" nodes): the
         // target is removed. It used to be treated as nothing to do.
@@ -766,9 +928,8 @@ public static class PendingUpdateApplicator
         // An attribute is not among its parent's children: replace it in the parent's
         // attributes. BUGS.md #126.
         if (target is XdmAttribute && store is IAttributeUpdates attributeStore)
-            return attributeStore.ReplaceAttribute(target.Parent.Value, target.Id, replacements.OfType<XdmAttribute>().ToList());
+            return attributeStore.ReplaceAttribute(parentId, target.Id, replacements.OfType<XdmAttribute>().ToList());
 
-        var parentId = target.Parent.Value;
         var children = store.GetChildren(parentId);
         var idx = -1;
         for (var i = 0; i < children.Count; i++)
@@ -826,6 +987,294 @@ public static class PendingUpdateApplicator
         if (name.ResolvedNamespace is not { } uri || store is InMemoryUpdatableNodeStore || store is not INodeBuilder builder)
             return name.Namespace;
         return uri.Length == 0 ? NamespaceId.None : builder.InternNamespace(uri);
+    }
+
+    /// <summary>
+    /// <paramref name="pul"/> with the content of each insert and replace made as the update
+    /// expressions make it, or the list itself when nothing is to be made. A host builds a list with
+    /// the methods of <see cref="PendingUpdateList"/>, which take any item: an atomic value, an array,
+    /// a nested sequence and a document node reached the store as they were, and every item that is
+    /// not a node was dropped with no error. XQUF 3.0 §5.1 (insert) and §5.3.1 (replace node) evaluate
+    /// the content "as though it were an enclosed expression in an element constructor (see Rule 1e in
+    /// Section 3.9.1.3)", and a document node in it is replaced by its children; §5.3.2 (replace value
+    /// of) evaluates the new value "as though it were the content expression of a text node
+    /// constructor" (XQuery 3.1 §3.9.3.4), and "If Step 1 did not construct a text node, let $string be
+    /// a zero-length string." A query's update expressions have done this already
+    /// (<see cref="UpdateTargets.AsElementContent"/>, which also replaces a document node by its
+    /// children, before the content is copied), and their lists are returned unchanged: a list of nodes
+    /// with no document node among them.
+    /// </summary>
+    /// <param name="pul">The list.</param>
+    /// <param name="storeOf">The store of a target node, in which a text node of atomic values gets its id.</param>
+    private static PendingUpdateList PrepareContent(PendingUpdateList pul, Func<XdmNode, IUpdatableNodeStore?> storeOf)
+    {
+        PendingUpdateList? result = null;
+        for (var i = 0; i < pul.Primitives.Count; i++)
+        {
+            var primitive = pul.Primitives[i];
+            var prepared = primitive switch
+            {
+                InsertPrimitive insert when insert.Target is XdmNode target => PrepareInsert(insert, storeOf(target)),
+                ReplaceNodePrimitive replace when replace.Target is XdmNode target => PrepareReplaceNode(replace, target, storeOf(target)),
+                ReplaceValuePrimitive value when value.Value is not string => new ReplaceValuePrimitive { Target = value.Target, Value = TextValue(value.Value) },
+                _ => primitive,
+            };
+            if (result is null && !ReferenceEquals(prepared, primitive))
+            {
+                result = new PendingUpdateList();
+                for (var j = 0; j < i; j++)
+                    result.Add(pul.Primitives[j]);
+            }
+            result?.Add(prepared);
+        }
+        return result ?? pul;
+    }
+
+    // XQUF 3.0 §5.1: "If the insertion sequence contains an attribute node following a node that is
+    // not an attribute node, a type error is raised [err:XUTY0004]."
+    private static UpdatePrimitive PrepareInsert(InsertPrimitive insert, IUpdatableNodeStore? store)
+    {
+        var content = ElementContent(insert.Source, store, out var changed);
+        var other = false;
+        foreach (var node in content)
+        {
+            if (node is not XdmAttribute)
+                other = true;
+            else if (other)
+                throw new XQueryRuntimeException("XUTY0004",
+                    "The content of an insert has an attribute node after a node that is not an attribute; nothing was changed");
+        }
+        return changed ? new InsertPrimitive { Target = insert.Target, Source = ToSequence(content), Position = insert.Position } : insert;
+    }
+
+    // XQUF 3.0 §5.3.1: an attribute is replaced by attributes only (XUTY0011), any other node by
+    // nodes that are not attributes (XUTY0010).
+    private static UpdatePrimitive PrepareReplaceNode(ReplaceNodePrimitive replace, XdmNode target, IUpdatableNodeStore? store)
+    {
+        var content = ElementContent(replace.Replacement, store, out var changed);
+        if (target is XdmAttribute)
+        {
+            if (content.Exists(static n => n is not XdmAttribute))
+                throw new XQueryRuntimeException("XUTY0011",
+                    "An attribute node is replaced by a node that is not an attribute; nothing was changed");
+        }
+        else if (content.Exists(static n => n is XdmAttribute))
+        {
+            throw new XQueryRuntimeException("XUTY0010",
+                $"A {target.NodeKind} node is replaced by an attribute node; nothing was changed");
+        }
+        return changed ? new ReplaceNodePrimitive { Target = replace.Target, Replacement = ToSequence(content) } : replace;
+    }
+
+    private static object?[] ToSequence(List<XdmNode> nodes) => [.. nodes];
+
+    /// <summary>
+    /// The content of an insert or replace as nodes (XQuery 3.1 §3.9.1.3, rule 1e): arrays are
+    /// flattened; a function item, a map among them, is XQTY0105; each run of adjacent atomic values is
+    /// one text node, the values cast to strings with a single space between them; a document node is
+    /// its children. <paramref name="changed"/> is false when the content is a node, or a sequence of
+    /// nodes, none of them a document node: the content of a query's update expression.
+    /// </summary>
+    private static List<XdmNode> ElementContent(object? source, IUpdatableNodeStore? store, out bool changed)
+    {
+        var nodes = new List<XdmNode>();
+        if (source is XdmNode single and not XdmDocument)
+        {
+            changed = false;
+            nodes.Add(single);
+            return nodes;
+        }
+        if (source is object?[] members && Array.TrueForAll(members, static m => m is XdmNode and not XdmDocument))
+        {
+            changed = false;
+            foreach (var member in members)
+                nodes.Add((XdmNode)member!);
+            return nodes;
+        }
+        changed = true;
+        System.Text.StringBuilder? text = null;
+        Expand(source);
+        Flush();
+        return nodes;
+
+        void Expand(object? item)
+        {
+            switch (item)
+            {
+                case null:
+                    return;
+                case object?[] sequence:
+                    foreach (var member in sequence)
+                        Expand(member);
+                    return;
+                case List<object?> array:
+                    foreach (var member in array)
+                        Expand(member);
+                    return;
+                case XdmDocument document:
+                    Flush();
+                    foreach (var child in document.Children)
+                        nodes.Add(ChildOf(document, child, store));
+                    return;
+                case XdmNode node:
+                    Flush();
+                    nodes.Add(node);
+                    return;
+                default:
+                    ElementConstructorOperator.RejectFunctionItemContent(item);
+                    if (text is null)
+                        text = new System.Text.StringBuilder();
+                    else
+                        text.Append(' ');
+                    text.Append(Functions.ConcatFunction.XQueryStringValue(item));
+                    return;
+            }
+        }
+
+        void Flush()
+        {
+            if (text is null)
+                return;
+            nodes.Add(NewText(text.ToString(), store));
+            text = null;
+        }
+    }
+
+    // A child of a document node in the content: in the document's store, or, for a document no store
+    // holds (a host made it), in the target store, where its other content is read (RequireContentReadable).
+    private static XdmNode ChildOf(XdmDocument document, NodeId child, IUpdatableNodeStore? store)
+        => (document.Store is { } own ? own.GetNode(child) : store?.GetNode(child))
+            ?? throw new XQueryRuntimeException("FODC0002",
+                $"The document node {document.Id.Value} in the content of an update cannot be read: its store does not have its child {child.Value}; nothing was changed.");
+
+    // A text node of atomic values, with an id of the target store. It is not registered there: the
+    // store registers it when it is placed, so a list that is refused leaves nothing in the store.
+    private static XdmText NewText(string value, IUpdatableNodeStore? store)
+    {
+        NodeId id;
+        if (store is INodeBuilder builder)
+            id = builder.AllocateId();
+        else if (store is null)
+            id = NodeId.None; // No store: the update is refused (phx:XUDY9001) before anything is placed.
+        else
+            throw new InvalidOperationException(
+                $"The content of an update has atomic values, and the target's store ({store.GetType().Name}) cannot give an id to their text node; nothing was changed.");
+        return new XdmText { Id = id, Document = new DocumentId(0), Value = value };
+    }
+
+    /// <summary>
+    /// The new value of a replace value of node: the value atomized, each atomic value cast to a
+    /// string, joined with a single space (XQUF 3.0 §5.3.2, XQuery 3.1 §3.9.3.4); a zero-length string
+    /// for the empty sequence. A function item, a map among them, has no typed value (FOTY0013). The
+    /// value was written with <see cref="object.ToString"/>: an array or a sequence became its type's name.
+    /// </summary>
+    private static string TextValue(object? value)
+    {
+        var parts = new List<string>();
+        Add(value);
+        return string.Join(' ', parts);
+
+        void Add(object? item)
+        {
+            switch (item)
+            {
+                case null:
+                    return;
+                case string s:
+                    parts.Add(s);
+                    return;
+                case object?[] sequence:
+                    foreach (var member in sequence)
+                        Add(member);
+                    return;
+                case List<object?> array:
+                    foreach (var member in array)
+                        Add(member);
+                    return;
+                case XdmNode node:
+                    parts.Add(node.StringValue);
+                    return;
+                case XQueryFunction or IDictionary<object, object?>:
+                    throw new XQueryRuntimeException("FOTY0013",
+                        $"The new value of a replace value of node contains a function item ({item.GetType().Name}), which has no typed value; nothing was changed");
+                default:
+                    parts.Add(Functions.ConcatFunction.XQueryStringValue(item));
+                    return;
+            }
+        }
+    }
+
+    /// <summary>
+    /// <paramref name="pul"/> with the content of each insert and replace made the store's own before
+    /// the first write (<see cref="IUpdatableNodeStore.AddNode"/>: a node of another store imported, an
+    /// element or document of no store copied, any other node registered). It was made so during the
+    /// writes, and a refusal there came after the stored tree had changed. The writes add the same
+    /// nodes again, which the store then holds, and only link them.
+    /// </summary>
+    /// <remarks>
+    /// Inserted and replacing nodes are copies (XQUF 3.0 §5.1, §5.3). A node the store holds under the
+    /// content node's id is linked as it is only when it is free: it has no parent, it is not a document
+    /// node, it is not in a document the host marked read-only, and the list uses its id once. Otherwise
+    /// the content node is copied first (<see cref="CopyContent"/>): linked as it was, it left its
+    /// parent's tree, or a second use moved it again.
+    /// </remarks>
+    private static PendingUpdateList OwnContent(PendingUpdateList pul, XdmDocumentStore documents)
+    {
+        IUpdatableNodeStore store = documents;
+        var used = new HashSet<NodeId>();
+        var result = new PendingUpdateList();
+        foreach (var primitive in pul.Primitives)
+        {
+            result.Add(primitive switch
+            {
+                InsertPrimitive insert => new InsertPrimitive { Target = insert.Target, Source = Owned(insert.Source), Position = insert.Position },
+                ReplaceNodePrimitive replace => new ReplaceNodePrimitive { Target = replace.Target, Replacement = Owned(replace.Replacement) },
+                _ => primitive,
+            });
+        }
+        return result;
+
+        object?[] Owned(object source) => [.. GetSourceNodes(source).Select(n => store.GetNode(store.AddNode(Free(n))) ?? n)];
+
+        // The content node itself, or a copy of it when the node held under its id is not free.
+        XdmNode Free(XdmNode node)
+        {
+            if (node.Store is not null && !ReferenceEquals(node.Store, documents))
+                return node;
+            var firstUse = used.Add(node.Id);
+            if (documents.GetNode(node.Id) is not { } held)
+                return firstUse ? node : CopyContent(node, documents);
+            var free = firstUse && held is not XdmDocument && !UpdateTargets.HasParent(held)
+                && !documents.HoldsReadOnly(held.Id, out _);
+            return free ? node : CopyContent(node, documents);
+        }
+    }
+
+    /// <summary>
+    /// A copy of the content node <paramref name="node"/> in <paramref name="documents"/>: new ids, no
+    /// parent; an element with its attributes and descendants.
+    /// </summary>
+    private static XdmNode CopyContent(XdmNode node, XdmDocumentStore documents)
+    {
+        if (node is XdmAttribute attribute)
+        {
+            var copy = new XdmAttribute
+            {
+                Id = documents.AllocateNodeId(),
+                Document = attribute.Document,
+                Namespace = attribute.Namespace,
+                LocalName = attribute.LocalName,
+                Prefix = attribute.Prefix,
+                Value = attribute.Value,
+                TypeAnnotation = attribute.TypeAnnotation,
+                IsId = attribute.IsId,
+                IsIdRef = attribute.IsIdRef,
+            };
+            documents.RegisterNode(copy);
+            return copy;
+        }
+        var id = ElementConstructorOperator.DeepCopyNode(node, documents, node.Document, parentId: null);
+        return documents.GetNode(id) ?? node;
     }
 
     private static List<XdmNode> GetSourceNodes(object source)

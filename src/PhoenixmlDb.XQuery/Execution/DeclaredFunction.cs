@@ -108,15 +108,13 @@ internal sealed class DeclaredFunction : XQueryFunction, ITailCallTarget, IStrin
                             schemaContext.SchemaProvider, schemaContext.NamespaceResolver))
                         throw new XQueryRuntimeException("XPTY0004",
                             $"Result of function {_name.LocalName} does not match declared return type {_returnType}");
-                    // Check element(name) / attribute(name) constraints
-                    if (_returnType.ElementName != null && item is XdmElement el
-                        && el.LocalName != _returnType.ElementName)
+                    // element(name), attribute(name) and document-node(element(name)): the name AND the
+                    // namespace, and the document's element. Only the local names were tested.
+                    var nodeContext = context as QueryExecutionContext;
+                    if ((_returnType.ElementName != null || _returnType.AttributeName != null || _returnType.DocumentElementName != null)
+                        && !TypeCastHelper.MatchesSequenceItemType(item, _returnType, nodeContext?.SchemaProvider, nodeContext?.NamespaceResolver))
                         throw new XQueryRuntimeException("XPTY0004",
-                            $"Result of function {_name.LocalName} does not match declared return type element({_returnType.ElementName}): got element({el.LocalName})");
-                    if (_returnType.AttributeName != null && item is XdmAttribute attr
-                        && attr.LocalName != _returnType.AttributeName)
-                        throw new XQueryRuntimeException("XPTY0004",
-                            $"Result of function {_name.LocalName} does not match declared return type attribute({_returnType.AttributeName}): got attribute({attr.LocalName})");
+                            $"Result of function {_name.LocalName} does not match declared return type {_returnType}");
                 }
             }
             return result;

@@ -53,7 +53,10 @@ public sealed class XmlToJson2Function : XQueryFunction
         if (input is null)
             return ValueTask.FromResult<object?>(null);
 
-        var store = context.NodeStore;
+        // The tree is read in the input node's own store, as by the one-argument form; the
+        // context's for a node no store holds. It was always read in the context's store.
+        var inputNode = input as XdmNode ?? (input is object?[] { Length: 1 } one ? one[0] as XdmNode : null);
+        var store = Execution.NodeNamespaces.StoreOf(inputNode, context.NodeStore);
         if (store is null)
             throw context.Error("FOJS0006", "xml-to-json requires a node store");
 

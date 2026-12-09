@@ -69,16 +69,13 @@ public sealed class PartialApplicationOperator : PhysicalOperator
             throw new XQueryRuntimeException("XPST0017",
                 $"Cannot partially apply: function {FuncName.LocalName}#{TotalArity} not found");
 
-        // Note: Type checking of fixed arguments happens at invocation time, not at
-        // partial application time. The spec creates a new function that supplies the
-        // fixed arguments when called, so numeric promotion etc. applies at call time.
-
         func = func.BindCreationContext(context);
         // A partial application of a function that loads a resource keeps the static context
         // of where it was made, as a named reference does: unparsed-text(?) made in one module
         // and called in another resolved against, and was reported to the host as, the caller.
         if (NamedFunctionRefOperator.IsResourceFunction(FuncName))
             func = new ModuleBoundFunctionRef(func, context.StaticBaseUri, context.ModuleLocation);
-        yield return new PartiallyAppliedItem(func, fixedValues, isPlaceholder, PlaceholderCount);
+        // XQuery 3.1 §3.1.5.1: the fixed arguments are converted when the partial function is made.
+        yield return PartiallyAppliedItem.CreateConverted(func, fixedValues, isPlaceholder, PlaceholderCount, context);
     }
 }

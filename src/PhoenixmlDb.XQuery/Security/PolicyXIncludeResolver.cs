@@ -23,6 +23,8 @@ internal sealed class PolicyXIncludeResolver(ResourcePolicy policy, XIncludeOpti
         MaxExpansionDepth = options.MaxExpansionDepth,
         MaxExpandedNodes = options.MaxExpandedNodes,
         MaxResourceBytes = options.MaxResourceBytes,
+        MaxResourceRequests = options.MaxResourceRequests,
+        MaxTotalResourceBytes = options.MaxTotalResourceBytes,
         MaxXPathEvalMilliseconds = options.MaxXPathEvalMilliseconds,
         Resolver = options.Resolver is PolicyXIncludeResolver ? options.Resolver : new PolicyXIncludeResolver(policy, options),
     };
@@ -42,18 +44,105 @@ internal sealed class PolicyXIncludeResolver(ResourcePolicy policy, XIncludeOpti
             return _inner.ResolveXml(authorized);
         // Core's resolver would open the path again by name. The file is opened here and judged
         // by the file actually open, then read as Core reads an included file.
-        var stream = AuthorizedFile.OpenRead(policy, authorized, ResourceAccessKind.ReadDocument, absolute.AbsoluteUri);
+        // The reader streams the file (MaxCharactersInDocument stops a large one early); each read
+        // counts towards MaxTotalResourceBytes before its bytes reach the reader.
         var fileSettings = new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null, IgnoreWhitespace = false, CloseInput = true };
         if (options.MaxResourceBytes > 0)
             fileSettings.MaxCharactersInDocument = options.MaxResourceBytes;
+        // The file passes to CountingStream and then to the reader (CloseInput); each failure path below disposes it.
+#pragma warning disable CA2000
+        var file = AuthorizedFile.OpenRead(policy, authorized, ResourceAccessKind.ReadDocument, absolute.AbsoluteUri);
+#pragma warning restore CA2000
+        CountingStream stream;
+        try
+        {
+            stream = new CountingStream(file, CountResourceBytes);
+        }
+        catch
+        {
+            file.Dispose();
+            throw;
+        }
         try
         {
             return XmlReader.Create(stream, fileSettings);
         }
         catch
         {
-            stream.Dispose();
+            stream.Dispose(); // the file too
             throw;
+        }
+    }
+
+    /// <summary>A read-only stream over a file that reports how many bytes each read returned, before it returns them.</summary>
+    private sealed class CountingStream(Stream inner, Action<long> count) : Stream
+    {
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+
+        public override int Read(byte[] buffer, int offset, int count) => Counted(inner.Read(buffer, offset, count));
+
+        public override int Read(Span<byte> buffer) => Counted(inner.Read(buffer));
+
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+            => Counted(await inner.ReadAsync(buffer, cancellationToken).ConfigureAwait(false));
+
+        public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
+            => ReadAsync(buffer.AsMemory(offset, count), cancellationToken).AsTask();
+
+        private int Counted(int n)
+        {
+            if (n > 0)
+                count(n);
+            return n;
+        }
+
+        public override void Flush() { }
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+                inner.Dispose();
+            base.Dispose(disposing);
+        }
+    }
+
+    // The bytes of the files this resolver opens itself, in all, for the one expansion it serves
+    // (Guard makes one per expansion). As Core's own resolver, it counts what it reads from files;
+    // what a host's resolver supplies is not counted (XIncludeOptions.MaxTotalResourceBytes).
+    private long _resourceBytes;
+
+    // Reads a text resource to the end, counting every chunk towards MaxTotalResourceBytes as it is read.
+    private byte[] ReadCounted(Stream stream)
+    {
+        using var content = new MemoryStream();
+        var chunk = new byte[81920];
+        int count;
+        while ((count = stream.Read(chunk, 0, chunk.Length)) > 0)
+        {
+            CountResourceBytes(count);
+            content.Write(chunk, 0, count);
+        }
+        return content.ToArray();
+    }
+
+    // Past the total the expansion stops: fatal, with the kind and the text of Core's limit.
+    private void CountResourceBytes(long count)
+    {
+        var max = options.MaxTotalResourceBytes;
+        if (max <= 0)
+            return;
+        _resourceBytes += count;
+        if (_resourceBytes > max)
+        {
+            throw new XIncludeException(XIncludeErrorKind.LimitExceeded, isFatal: true,
+                $"XInclude read more than MaxTotalResourceBytes ({max}) bytes.");
         }
     }
 
@@ -92,9 +181,7 @@ internal sealed class PolicyXIncludeResolver(ResourcePolicy policy, XIncludeOpti
             if (options.MaxResourceBytes > 0 && stream.Length > options.MaxResourceBytes)
                 throw new XIncludeException(XIncludeErrorKind.ResourceError, isFatal: false,
                     $"resource '{absolute}' exceeds MaxResourceBytes ({options.MaxResourceBytes}).");
-            using var buffer = new MemoryStream();
-            stream.CopyTo(buffer);
-            bytes = buffer.ToArray();
+            bytes = ReadCounted(stream);
         }
         catch (Exception ex) when (ex is not XIncludeException and not ResourceAccessDeniedException)
         {

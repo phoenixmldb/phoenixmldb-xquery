@@ -132,6 +132,8 @@ public interface ISchemaProvider
     /// this for a query that runs with
     /// <see cref="Execution.QueryExecutionLimits.RegexMatchTimeout"/>. The default does nothing,
     /// so a custom provider that matches patterns must override it to be covered by that limit.
+    /// <see cref="XsdSchemaProvider"/> lowers its limit for every later query or transformation
+    /// that uses it (see <see cref="XsdSchemaProvider.PatternMatchTimeout"/>).
     /// </summary>
     void LimitPatternMatchTime(TimeSpan timeout) { }
 

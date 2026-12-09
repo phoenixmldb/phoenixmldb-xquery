@@ -33,6 +33,22 @@ public sealed partial class XsdSchemaProvider : ISchemaProvider
     private List<(string? TargetNamespace, Uri Root, Security.ResourcePolicy? Policy)>? _sharedLoads;
 
     /// <summary>
+    /// For each namespace that an import loaded, the policies it was loaded or found allowed under
+    /// (compared as objects), each with the number of imports that hold it. A namespace that the
+    /// host added itself is not here: it counts for every import. Changed under <see cref="_sync"/>.
+    /// </summary>
+    private readonly Dictionary<string, List<ImportHold>> _importedUnder = new(StringComparer.Ordinal);
+
+    // Pending: imports under the policy whose load has not ended. Earned: loads that succeeded
+    // under it, and checks that it passed. Only an earned hold lets an import skip the check.
+    private sealed class ImportHold(Security.ResourcePolicy? policy)
+    {
+        public Security.ResourcePolicy? Policy { get; } = policy;
+        public int Pending { get; set; }
+        public int Earned { get; set; }
+    }
+
+    /// <summary>
     /// Where the compiled schemas of <c>import schema</c> are kept, for every provider in the
     /// process: a schema read from files is compiled once and used until one of its documents
     /// changes, however many queries import it. Each use checks the size and time of every
@@ -93,9 +109,11 @@ public sealed partial class XsdSchemaProvider : ISchemaProvider
     /// <c>XQST0059</c>.
     /// </para>
     /// <para>
-    /// The engine lowers this to <see cref="Execution.QueryExecutionLimits.RegexMatchTimeout"/>
-    /// for a query that runs with one, and it stays lowered: the patterns belong to the schema
-    /// set, which every query on this provider shares.
+    /// A query or transformation that runs with a lower RegexMatchTimeout lowers this limit for
+    /// every later query or transformation that uses the same schema provider, and the limit stays
+    /// lowered; queries and transformations that are running at that moment keep matching safely,
+    /// with the old limit or the new one. Set the lowest limit you need on the provider itself to
+    /// have one limit from the start.
     /// </para>
     /// <para>
     /// This replaces the expressions System.Xml compiled, which it keeps in private state. On a
@@ -118,16 +136,17 @@ public sealed partial class XsdSchemaProvider : ISchemaProvider
                 if (_sharedLoads is { } shared)
                 {
                     // The limit is part of what the shared set was compiled with: another limit
-                    // is another set, and this one is left as its other users have it.
-                    _patternMatchTimeout = value;
-                    Volatile.Write(ref _patternMatchTimeoutTicks, value?.Ticks ?? 0);
-                    _sharedLoads = null;
-                    _schemas = new XmlSchemaSet { XmlResolver = null };
-                    if (!TryLoadShared(shared))
+                    // is another set, and this one is left as its other users have it. The new set
+                    // is made before anything changes: when it cannot be made, the provider keeps
+                    // the set and the limit it had. As for a load, the cache is used only with no
+                    // catalog: with one, the schemas are read again through it (BuildOwnSet).
+                    if (Catalog is null && TryGetShared(shared, value) is { } sharedSet)
                     {
-                        foreach (var (targetNamespace, root, policy) in shared)
-                            LoadOwn(targetNamespace, root, null, policy, root.AbsoluteUri);
+                        Publish(sharedSet, shared, limitChanged: true, value, [], []);
+                        return;
                     }
+                    var own = BuildOwnSet(shared, value);
+                    Publish(own.Set, null, limitChanged: true, value, own.Patterns, own.Literals);
                     return;
                 }
                 if (_schemas.IsCompiled)
@@ -378,7 +397,7 @@ public sealed partial class XsdSchemaProvider : ISchemaProvider
     public void AddSchemaText(string targetNamespace, string schemaText, Uri? baseUri, Security.ResourcePolicy? policy)
     {
         ArgumentNullException.ThrowIfNull(schemaText);
-        AddText(targetNamespace, schemaText, baseUri, policy);
+        AddImportedText(targetNamespace, schemaText, baseUri, policy, null);
     }
 
     /// <inheritdoc />
@@ -386,7 +405,27 @@ public sealed partial class XsdSchemaProvider : ISchemaProvider
         Uri? importingModule)
     {
         ArgumentNullException.ThrowIfNull(schemaText);
-        AddText(targetNamespace, schemaText, baseUri, policy, importingModule);
+        AddImportedText(targetNamespace, schemaText, baseUri, policy, importingModule);
+    }
+
+    // The policy is held for the namespace BEFORE the text can make it visible in the set (see
+    // HoldImport), and the hold is released if the text does not load. The inline route does not
+    // change a namespace the host added: it stays one that counts for every import.
+    private void AddImportedText(string targetNamespace, string schemaText, Uri? baseUri, Security.ResourcePolicy? policy,
+        Uri? importingModule)
+    {
+        var held = HoldImport(targetNamespace, policy, unlessHostAdded: true);
+        var added = false;
+        try
+        {
+            AddText(targetNamespace, schemaText, baseUri, policy, importingModule);
+            added = true;
+        }
+        finally
+        {
+            if (held)
+                EndImport(targetNamespace, policy, added);
+        }
     }
 
     /// <summary>
@@ -429,68 +468,124 @@ public sealed partial class XsdSchemaProvider : ISchemaProvider
                 && (_sharedLoads is not null ? ReferenceEquals(_sharedLoads[0].Policy, policy) : _schemas.Count == 0 || _holdsOnlyXmlNamespace))
             {
                 var loads = new List<(string?, Uri, Security.ResourcePolicy?)>(_sharedLoads ?? []) { (targetNamespace, root, policy) };
-                if (TryLoadShared(loads))
+                if (TryGetShared(loads, _patternMatchTimeout) is { } sharedSet)
+                {
+                    Publish(sharedSet, loads, limitChanged: false, null, [], []);
                     return;
+                }
             }
-            OwnTheSet();
+            if (_sharedLoads is { } shared)
+            {
+                // A set of the provider's own, made beside the shared one: when the load fails,
+                // the provider keeps the shared set it had.
+                var own = BuildOwnSet(shared, _patternMatchTimeout);
+                LoadInto(own.Set, _patternMatchTimeout, own.Patterns, own.Literals,
+                    targetNamespace, root, source, policy, failure, importingModule);
+                Publish(own.Set, null, limitChanged: false, null, own.Patterns, own.Literals);
+                return;
+            }
             LoadOwn(targetNamespace, root, source, policy, failure, importingModule);
             _holdsOnlyXmlNamespace = false;
         }
     }
 
     /// <summary>
-    /// Takes the compiled schema of <paramref name="loads"/> from the <see cref="ImportCache"/>
-    /// as this provider's set. False, with nothing changed, when the cache cannot give one.
+    /// The set of the compiled schema of <paramref name="loads"/>, with the pattern time limit
+    /// <paramref name="patternMatchTimeout"/>, from the <see cref="ImportCache"/>. Null when the
+    /// cache cannot give one. Nothing of the provider is changed.
     /// </summary>
-    private bool TryLoadShared(List<(string? TargetNamespace, Uri Root, Security.ResourcePolicy? Policy)> loads)
+    private XmlSchemaSet? TryGetShared(List<(string? TargetNamespace, Uri Root, Security.ResourcePolicy? Policy)> loads,
+        TimeSpan? patternMatchTimeout)
     {
         CompiledSchema compiled;
         try
         {
-            var options = _patternMatchTimeout is { } limit
+            var options = patternMatchTimeout is { } limit
                 ? new SchemaCompileOptions { PatternMatchTimeout = limit }
                 : null;
             // With the schema of the XML namespace as one more root, from text: the cached
             // schema is then one that a schema importing that namespace compiles in.
             var roots = loads.Select(load => load.Root).Distinct();
+            if (SharedCacheBusyForTest)
+                throw new SchemaCacheBusyException();
             compiled = _knowsXmlNamespace
                 ? ImportCache.Get(roots.Prepend(XmlNamespaceSchemaUri), new PolicySchemaGate(loads[0].Policy, versioned: true),
                     [SchemaSource.FromText(XmlNamespaceSchema, XmlNamespaceSchemaUri)], options)
                 : ImportCache.Get(roots, new PolicySchemaGate(loads[0].Policy, versioned: true), null, options);
         }
+        catch (SchemaCacheBusyException)
+        {
+            // The cache refused the request; that says nothing about the schemas. The caller gets
+            // the refusal, and the provider keeps its set and limit: no set of its own is made instead.
+            throw;
+        }
         catch (Exception ex) when (ex is SchemaCompilationException or XmlSchemaException or XmlException or IOException
                                        or UnauthorizedAccessException or Security.ResourceAccessDeniedException or NotSupportedException)
         {
-            return false;
+            return null;
         }
         foreach (var (targetNamespace, _, _) in loads)
         {
             if (targetNamespace is not null && !compiled.SchemaSet.Contains(targetNamespace))
-                return false;
+                return null;
         }
-        _schemas = compiled.SchemaSet;
-        _sharedLoads = loads;
-        _holdsOnlyXmlNamespace = false;
-        return true;
+        return compiled.SchemaSet;
     }
 
     /// <summary>
-    /// Replaces a shared set with one of this provider's own that holds the same schemas, so
-    /// that something can be added to it.
+    /// Makes a set of this provider's own that holds the schemas of the shared
+    /// <paramref name="loads"/>, so that something can be added to it, with the pattern time
+    /// limit <paramref name="patternMatchTimeout"/>. Nothing of the provider is changed: a
+    /// failure throws and leaves the provider's set as it was.
     /// </summary>
-    private void OwnTheSet()
+    private (XmlSchemaSet Set, HashSet<string> Patterns, HashSet<string> Literals) BuildOwnSet(
+        List<(string? TargetNamespace, Uri Root, Security.ResourcePolicy? Policy)> loads, TimeSpan? patternMatchTimeout)
     {
-        if (_sharedLoads is not { } loads)
-            return;
-        _sharedLoads = null;
-        _schemas = new XmlSchemaSet { XmlResolver = null };
+        var set = new XmlSchemaSet { XmlResolver = null };
+        var patterns = new HashSet<string>(StringComparer.Ordinal);
+        var literals = new HashSet<string>(StringComparer.Ordinal);
         if (_knowsXmlNamespace)
-            SeedXmlNamespace();
+        {
+            LoadInto(set, patternMatchTimeout, patterns, literals, XmlNamespaceUri, XmlNamespaceSchemaUri,
+                SchemaSource.FromText(XmlNamespaceSchema, XmlNamespaceSchemaUri), null, "Failed to load the schema of the XML namespace");
+        }
         foreach (var (targetNamespace, root, policy) in loads)
-            LoadOwn(targetNamespace, root, null, policy, root.AbsoluteUri);
+            LoadInto(set, patternMatchTimeout, patterns, literals, targetNamespace, root, null, policy, root.AbsoluteUri);
+        return (set, patterns, literals);
+    }
+
+    /// <summary>
+    /// Makes <paramref name="set"/> the provider's set, with <paramref name="sharedLoads"/> when
+    /// the cache compiled it, and, when <paramref name="limitChanged"/>, the pattern time limit
+    /// it was made with. Called under the lock, only once the set is complete.
+    /// </summary>
+    private void Publish(XmlSchemaSet set, List<(string? TargetNamespace, Uri Root, Security.ResourcePolicy? Policy)>? sharedLoads,
+        bool limitChanged, TimeSpan? patternMatchTimeout, HashSet<string> checkedPatterns, HashSet<string> checkedLiterals)
+    {
+        // Readers take no lock: each sees the old set or the new one, both complete.
+        Volatile.Write(ref _schemas, set);
+        _sharedLoads = sharedLoads;
+        _holdsOnlyXmlNamespace = false;
+        if (limitChanged)
+        {
+            // What was checked before was checked against the old limit.
+            _checkedPatterns.Clear();
+            _checkedLiterals.Clear();
+            _patternMatchTimeout = patternMatchTimeout;
+            // Last: a query that reads the limit without the lock finds it applied.
+            Volatile.Write(ref _patternMatchTimeoutTicks, patternMatchTimeout?.Ticks ?? 0);
+        }
+        _checkedPatterns.UnionWith(checkedPatterns);
+        _checkedLiterals.UnionWith(checkedLiterals);
     }
 
     private void LoadOwn(string? targetNamespace, Uri root, SchemaSource? source, Security.ResourcePolicy? policy,
+        string failure, Uri? importingModule = null) =>
+        LoadInto(_schemas, _patternMatchTimeout, _checkedPatterns, _checkedLiterals,
+            targetNamespace, root, source, policy, failure, importingModule);
+
+    private void LoadInto(XmlSchemaSet set, TimeSpan? patternMatchTimeout, HashSet<string> checkedPatterns, HashSet<string> checkedLiterals,
+        string? targetNamespace, Uri root, SchemaSource? source, Security.ResourcePolicy? policy,
         string failure, Uri? importingModule = null)
     {
         var gate = new PolicySchemaGate(policy, importingModule: importingModule);
@@ -498,21 +593,21 @@ public sealed partial class XsdSchemaProvider : ISchemaProvider
         {
             var documents = SchemaCompiler.Read([root], gate, source is null ? null : [source],
                 Catalog is null ? null : new SchemaCompileOptions { Catalog = Catalog });
-            var notLoaded = documents.AddTo(_schemas, targetNamespace);
+            var notLoaded = documents.AddTo(set, targetNamespace);
             if (notLoaded.Count > 0)
                 throw new SchemaException("XQST0059", $"{failure}: {notLoaded[0].Message}");
-            CompileSchemas();
+            CompileSchemas(set, patternMatchTimeout, checkedPatterns, checkedLiterals);
         }
         catch (SchemaCompilationException ex)
         {
-            RemoveUncompiled();
+            RemoveUncompiled(set);
             // The gate knows why a document was not available; the layer only that it was not.
             throw new SchemaException("XQST0059",
                 gate.Failures.Count > 0 ? $"{failure}: {string.Join("; ", gate.Failures)}" : $"{failure}: {ex.Message}", ex);
         }
         catch (Exception ex) when (ex is XmlSchemaException or XmlException)
         {
-            RemoveUncompiled();
+            RemoveUncompiled(set);
             throw new SchemaException("XQST0059", $"{failure}: {ex.Message}", ex);
         }
     }
@@ -524,10 +619,10 @@ public sealed partial class XsdSchemaProvider : ISchemaProvider
     internal XmlSchemaSet SchemaSetForTest => _schemas;
 
     /// <summary>Leaves nothing in the set from a load that failed.</summary>
-    private void RemoveUncompiled()
+    private static void RemoveUncompiled(XmlSchemaSet set)
     {
-        foreach (var pending in _schemas.Schemas().Cast<XmlSchema>().Where(schema => !schema.IsCompiled).ToList())
-            _schemas.Remove(pending);
+        foreach (var pending in set.Schemas().Cast<XmlSchema>().Where(schema => !schema.IsCompiled).ToList())
+            set.Remove(pending);
     }
 
     /// <summary>
@@ -620,45 +715,58 @@ public sealed partial class XsdSchemaProvider : ISchemaProvider
     /// fails with "The global attribute 'xml:lang' has already been declared" although the copies
     /// declare the same things. The QT3 Catalog schemas do exactly this.
     /// </summary>
-    private void CompileSchemas()
+    private void CompileSchemas() => CompileSchemas(_schemas, _patternMatchTimeout, _checkedPatterns, _checkedLiterals);
+
+    /// <inheritdoc cref="CompileSchemas()"/>
+    private void CompileSchemas(XmlSchemaSet set, TimeSpan? patternMatchTimeout, HashSet<string> checkedPatterns,
+        HashSet<string> checkedLiterals)
     {
         // Keep the MOST COMPLETE copy, not the first one enumerated. .NET adds its own built-in
         // schema for the namespace when an import names it without a location, and that one
         // declares no xml:id. The set's enumeration order varies by runtime, so keeping "the
         // first" sometimes discarded a host's fuller copy: xml:id became undeclared and the
         // whole import failed (xslt BuiltinXmlNamespaceSchemaTests("id"), on some runtimes).
-        var xmlNamespaceSchemas = _schemas.Schemas("http://www.w3.org/XML/1998/namespace").Cast<XmlSchema>()
+        var xmlNamespaceSchemas = set.Schemas("http://www.w3.org/XML/1998/namespace").Cast<XmlSchema>()
             .OrderByDescending(schema => schema.Items.Count)
             .ToList();
         foreach (var duplicate in xmlNamespaceSchemas.Skip(1))
-            _schemas.Remove(duplicate);
+            set.Remove(duplicate);
         // "." in a pattern is one character, not one UTF-16 unit (QT3 app-CatalogCheck Catalog002).
-        SchemaPatternGuard.MatchWholeCharacters(_schemas);
-        if (_patternMatchTimeout is not { } limit)
+        SchemaPatternGuard.MatchWholeCharacters(set);
+        if (patternMatchTimeout is not { } limit)
         {
-            _schemas.Compile();
+            set.Compile();
             // A length facet of a string type counts characters, not UTF-16 units.
-            SchemaPatternGuard.CompileWithCharacterLengths(_schemas);
+            SchemaPatternGuard.CompileWithCharacterLengths(set);
             return;
         }
         lock (_sync)
         {
             try
             {
-                SchemaPatternGuard.CheckSchemaLiterals(_schemas, limit, _checkedPatterns, _checkedLiterals);
+                SchemaPatternGuard.CheckSchemaLiterals(set, limit, checkedPatterns, checkedLiterals);
             }
             catch (SchemaCompilationException ex)
             {
                 // Leave nothing behind that a later compile would run without the check.
-                RemoveUncompiled();
+                RemoveUncompiled(set);
                 throw new SchemaException("XQST0059", ex.Message, ex);
             }
-            _schemas.Compile();
-            SchemaPatternGuard.CompileWithCharacterLengths(_schemas);
+            set.Compile();
+            SchemaPatternGuard.CompileWithCharacterLengths(set);
             // Compiling rebuilds every type's patterns, the ones bounded before included.
-            SchemaPatternGuard.Bound(_schemas, limit);
+            if (BoundForTest is { } bound)
+                bound(set, limit);
+            else
+                SchemaPatternGuard.Bound(set, limit);
         }
     }
+
+    /// <summary>For a test: what bounds the patterns of a set this provider compiles.</summary>
+    internal Action<XmlSchemaSet, TimeSpan>? BoundForTest { get; set; }
+
+    /// <summary>For a test: the <see cref="ImportCache"/> refuses every request as busy.</summary>
+    internal bool SharedCacheBusyForTest { get; set; }
 
     private const string FnNamespace = "http://www.w3.org/2005/xpath-functions";
 
@@ -690,6 +798,14 @@ public sealed partial class XsdSchemaProvider : ISchemaProvider
     /// </summary>
     internal bool TryAddBuiltInJsonSchema() => TryAddBuiltInFnSchemas();
 
+    private static void AddFnSchemas(XmlSchemaSet set, Stream json, Stream analyzeString)
+    {
+        using (var reader = XmlReader.Create(json))
+            set.Add(FnNamespace, reader);
+        using (var reader = XmlReader.Create(analyzeString))
+            set.Add(FnNamespace, reader);
+    }
+
     /// <inheritdoc cref="TryAddBuiltInJsonSchema"/>
     internal bool TryAddBuiltInFnSchemas()
     {
@@ -699,8 +815,9 @@ public sealed partial class XsdSchemaProvider : ISchemaProvider
             return false;
         // Under the lock, and checked again: two queries or transformations that share the
         // provider can both reach their first fn:analyze-string here, and each added the schemas.
-        // This changes the set in place, which another thread may be reading; a compiled
-        // stylesheet therefore adds them when it is compiled (CompiledStylesheet.CompileAsync).
+        // A set that holds imported schemas of the provider's own is changed in place, which
+        // another thread may be reading; a compiled stylesheet therefore adds them when it is
+        // compiled (CompiledStylesheet.CompileAsync).
         lock (_sync)
         {
             if (HasNamespace(FnNamespace))
@@ -710,12 +827,25 @@ public sealed partial class XsdSchemaProvider : ISchemaProvider
             using var analyzeString = assembly.GetManifestResourceStream("PhoenixmlDb.XQuery.schema-for-analyze-string.xsd");
             if (json is null || analyzeString is null)
                 return false;
-            OwnTheSet();
-            using (var reader = XmlReader.Create(json))
-                _schemas.Add(FnNamespace, reader);
-            using (var reader = XmlReader.Create(analyzeString))
-                _schemas.Add(FnNamespace, reader);
-            CompileSchemas();
+            var shared = _sharedLoads;
+            if (shared is not null || _schemas.Count == 0 || _holdsOnlyXmlNamespace)
+            {
+                // Made beside the set the provider has, which other queries may be reading and
+                // which the provider keeps when this fails. A set with nothing but the built-in
+                // schemas is made again from the same embedded text.
+                var own = BuildOwnSet(shared ?? [], _patternMatchTimeout);
+                AddFnSchemas(own.Set, json, analyzeString);
+                CompileSchemas(own.Set, _patternMatchTimeout, own.Patterns, own.Literals);
+                Publish(own.Set, null, limitChanged: false, null, own.Patterns, own.Literals);
+            }
+            else
+            {
+                AddFnSchemas(_schemas, json, analyzeString);
+                CompileSchemas();
+                // The set now holds more than the XML namespace: a later import must not take
+                // a compiled set from the cache in place of it, which has no fn schemas.
+                _holdsOnlyXmlNamespace = false;
+            }
             RememberNamespaceId(FnNamespace);
             return true;
         }
@@ -737,7 +867,30 @@ public sealed partial class XsdSchemaProvider : ISchemaProvider
         Uri? importingModule = null)
     {
         if (HasNamespace(targetNamespace))
-            return;
+        {
+            // Loaded by an import under another policy: the namespace counts only where this
+            // import's policy allows one of its locations, as a first load would; otherwise the
+            // import fails as it does on a provider that does not hold the namespace.
+            bool hostAdded, earned;
+            lock (_sync)
+            {
+                hostAdded = !_importedUnder.TryGetValue(targetNamespace ?? "", out var holds);
+                earned = holds?.Exists(h => ReferenceEquals(h.Policy, policy) && h.Earned > 0) == true;
+            }
+            if (hostAdded || earned)
+                return;
+            if (AllowsALocation(locationHints, policy, importingModule, out var refused))
+            {
+                if (HoldImport(targetNamespace, policy, unlessHostAdded: false))
+                    EndImport(targetNamespace, policy, succeeded: true);
+                return;
+            }
+            throw new SchemaException("XQST0059",
+                refused is null
+                    ? $"No schema location was given for namespace '{targetNamespace}'"
+                    : $"Could not load a schema for namespace '{targetNamespace}'. Tried "
+                      + string.Join("; ", refused));
+        }
 
         // Why each hint failed. Without it the error below says "Cannot locate schema" for a
         // schema that was located perfectly well and then failed to COMPILE — which sends the
@@ -746,20 +899,33 @@ public sealed partial class XsdSchemaProvider : ISchemaProvider
         List<string>? attempts = null;
         if (locationHints is { Count: > 0 })
         {
-            foreach (var hint in locationHints)
+            // The policy is held for the namespace BEFORE Load can make it visible in the set (see
+            // HoldImport); the hold is earned if a hint loads, and released if none does.
+            var held = HoldImport(targetNamespace, policy, unlessHostAdded: false);
+            var loaded = false;
+            try
             {
-                try
+                foreach (var hint in locationHints)
                 {
-                    Load(targetNamespace, HintUri(hint), null, policy, hint, importingModule);
-                    RememberNamespaceId(targetNamespace);
-                    return;
+                    try
+                    {
+                        Load(targetNamespace, HintUri(hint), null, policy, hint, importingModule);
+                        RememberNamespaceId(targetNamespace);
+                        loaded = true;
+                        return;
+                    }
+                    // A hint that cannot be read (missing, refused, unreachable, not XML) is one more
+                    // failed attempt, reported as XQST0059 below — not a raw I/O exception.
+                    catch (Exception ex) when (ex is SchemaException or UriFormatException or ArgumentException)
+                    {
+                        (attempts ??= []).Add(ex.Message);
+                    }
                 }
-                // A hint that cannot be read (missing, refused, unreachable, not XML) is one more
-                // failed attempt, reported as XQST0059 below — not a raw I/O exception.
-                catch (Exception ex) when (ex is SchemaException or UriFormatException or ArgumentException)
-                {
-                    (attempts ??= []).Add(ex.Message);
-                }
+            }
+            finally
+            {
+                if (held)
+                    EndImport(targetNamespace, policy, loaded);
             }
         }
 
@@ -774,6 +940,98 @@ public sealed partial class XsdSchemaProvider : ISchemaProvider
                 ? $"No schema location was given for namespace '{targetNamespace}'"
                 : $"Could not load a schema for namespace '{targetNamespace}'. Tried "
                   + string.Join("; ", attempts));
+    }
+
+    /// <summary>
+    /// Adds a pending hold of <paramref name="policy"/> on the namespace for one import; the
+    /// caller ends it with <see cref="EndImport"/>. INVARIANT: an import holds BEFORE its load can
+    /// make the namespace visible in the set. HasNamespace reads the set without the lock, so a
+    /// namespace that an import loaded must never be seen with no entry here, which would make it
+    /// count as one the host added. With <paramref name="unlessHostAdded"/>, a namespace already in
+    /// the set with no entry (one the host added) is left as it is, and false is returned.
+    /// </summary>
+    private bool HoldImport(string? targetNamespace, Security.ResourcePolicy? policy, bool unlessHostAdded)
+    {
+        lock (_sync)
+        {
+            var key = targetNamespace ?? "";
+            if (!_importedUnder.TryGetValue(key, out var holds))
+            {
+                if (unlessHostAdded && HasNamespace(key))
+                    return false;
+                _importedUnder[key] = holds = [];
+            }
+            var hold = holds.Find(h => ReferenceEquals(h.Policy, policy));
+            if (hold is null)
+                holds.Add(hold = new ImportHold(policy));
+            hold.Pending++;
+            return true;
+        }
+    }
+
+    /// <summary>
+    /// Ends one pending hold: earned when the load succeeded (or the check passed), else dropped.
+    /// A policy with no hold left, and a namespace with no policy left, are removed.
+    /// </summary>
+    private void EndImport(string? targetNamespace, Security.ResourcePolicy? policy, bool succeeded)
+    {
+        lock (_sync)
+        {
+            var key = targetNamespace ?? "";
+            if (!_importedUnder.TryGetValue(key, out var holds)
+                || holds.Find(h => ReferenceEquals(h.Policy, policy)) is not { } hold)
+                return;
+            hold.Pending--;
+            if (succeeded)
+                hold.Earned++;
+            if (hold.Pending == 0 && hold.Earned == 0)
+                holds.Remove(hold);
+            if (holds.Count == 0)
+                _importedUnder.Remove(key);
+        }
+    }
+
+    /// <summary>
+    /// Whether <paramref name="policy"/> gives the root document at one of the hints, as the first
+    /// load of the schema would read it: the host's content first, else a location the policy
+    /// allows. The document is not read further, and nothing is compiled. With no policy, any hint
+    /// that is a location counts, as nothing restricts the load. The host is asked outside the lock.
+    /// </summary>
+    private static bool AllowsALocation(IReadOnlyList<string>? locationHints, Security.ResourcePolicy? policy,
+        Uri? importingModule, out List<string>? refused)
+    {
+        refused = null;
+        if (locationHints is not { Count: > 0 })
+            return false;
+        foreach (var hint in locationHints)
+        {
+            try
+            {
+                var uri = HintUri(hint);
+                if (policy is null)
+                    return true;
+                var resolver = new Security.PolicyXmlResolver(policy, Security.ResourceAccessKind.ImportStylesheet,
+                    new Security.ResourceCaller(null, importingModule));
+                if (resolver.GetEntity(uri, null, typeof(Stream)) is Stream stream)
+                {
+                    stream.Dispose();
+                    return true;
+                }
+                (refused ??= []).Add($"{hint}: not available");
+            }
+            catch (Security.ResourceAccessDeniedException ex)
+            {
+                (refused ??= []).Add($"{hint}: {ex.Message}");
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or XmlException
+                                           or System.Net.Http.HttpRequestException or System.Net.WebException
+                                           or TaskCanceledException
+                                           or UriFormatException or NotSupportedException or ArgumentException)
+            {
+                (refused ??= []).Add($"{hint}: {ex.Message}");
+            }
+        }
+        return false;
     }
 
     // ──────────────────────────────────────────────

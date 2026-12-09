@@ -28,6 +28,13 @@ public sealed class XIncludeDocTests
             return fullPath;
         }
 
+        /// <summary>XInclude on, with this folder as the one folder whose files may be read.</summary>
+        public XIncludeOptions Options() => new()
+        {
+            Enabled = true,
+            Resolver = new LocalFileResourceResolver { AllowedRoots = [System.IO.Path.GetFullPath(Path)] },
+        };
+
         public void Dispose()
         {
             if (Directory.Exists(Path))
@@ -60,7 +67,7 @@ public sealed class XIncludeDocTests
         var mainPath = dir.Write("main.xml",
             "<main xmlns:xi='http://www.w3.org/2001/XInclude'><xi:include href='part.xml'/></main>");
 
-        var store = new XdmDocumentStore { XInclude = new XIncludeOptions { Enabled = true } };
+        var store = new XdmDocumentStore { XInclude = dir.Options() };
         var doc = store.LoadFile(mainPath);
 
         // The included <part> content is now present in the parsed XDM document's string value.
@@ -91,7 +98,7 @@ public sealed class XIncludeDocTests
             "<main xmlns:xi='http://www.w3.org/2001/XInclude'><xi:include href='part.xml'/></main>");
         var uri = new Uri(mainPath).AbsoluteUri;
 
-        var store = new XdmDocumentStore { XInclude = new XIncludeOptions { Enabled = true } };
+        var store = new XdmDocumentStore { XInclude = dir.Options() };
         var result = await RunQueryAsync($"string(doc('{uri}'))", store);
 
         Assert.Equal("included", result);
@@ -105,7 +112,7 @@ public sealed class XIncludeDocTests
             "<main xmlns:xi='http://www.w3.org/2001/XInclude'><xi:include href='missing.xml'/></main>");
         var uri = new Uri(mainPath).AbsoluteUri;
 
-        var store = new XdmDocumentStore { XInclude = new XIncludeOptions { Enabled = true } };
+        var store = new XdmDocumentStore { XInclude = dir.Options() };
 
         var ex = await Assert.ThrowsAsync<XQueryRuntimeException>(
             () => RunQueryAsync($"doc('{uri}')", store));
@@ -127,7 +134,7 @@ public sealed class XIncludeDocTests
             "<main xmlns:xi='http://www.w3.org/2001/XInclude'><n>café</n>" +
             "<xi:include href='part.xml'/></main>"));
 
-        var store = new XdmDocumentStore { XInclude = new XIncludeOptions { Enabled = true } };
+        var store = new XdmDocumentStore { XInclude = dir.Options() };
         var doc = store.LoadFile(mainPath);
 
         Assert.Contains("café", doc.StringValue); // correctly decoded (é), not mojibake
@@ -143,7 +150,7 @@ public sealed class XIncludeDocTests
         var mainPath = dir.Write("dtd.xml",
             "<!DOCTYPE d [<!ENTITY n \"World\">]><d>Hello &n;</d>");
 
-        var store = new XdmDocumentStore { XInclude = new XIncludeOptions { Enabled = true } };
+        var store = new XdmDocumentStore { XInclude = dir.Options() };
         var doc = store.LoadFile(mainPath);
 
         Assert.Contains("Hello World", doc.StringValue);
@@ -156,7 +163,7 @@ public sealed class XIncludeDocTests
         var mainPath = dir.Write("main.xml",
             "<main xmlns:xi='http://www.w3.org/2001/XInclude'><xi:include href='missing.xml'/></main>");
 
-        var store = new XdmDocumentStore { XInclude = new XIncludeOptions { Enabled = true } };
+        var store = new XdmDocumentStore { XInclude = dir.Options() };
 
         var ex = Assert.Throws<XIncludeException>(() => store.LoadFile(mainPath));
         Assert.True(ex.IsFatal);

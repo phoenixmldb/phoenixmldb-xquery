@@ -27,9 +27,9 @@ public sealed class DecimalConstructorFunction : TypeConstructorFunction
                 float f => Execution.TypeCastHelper.DoubleToDecimal(f),
                 System.Numerics.BigInteger bi => Execution.TypeCastHelper.BigIntegerToDecimal(bi),
                 bool bv => bv ? 1m : 0m,
-                string s => decimal.Parse(s.Trim(), CultureInfo.InvariantCulture),
-                Xdm.XsUntypedAtomic ua => decimal.Parse(ua.Value.Trim(), CultureInfo.InvariantCulture),
-                Xdm.XsAnyUri uri => decimal.Parse(uri.Value.Trim(), CultureInfo.InvariantCulture),
+                string s => decimal.Parse(s.Trim(), Execution.TypeCastHelper.DecimalLexicalStyles, CultureInfo.InvariantCulture),
+                Xdm.XsUntypedAtomic ua => decimal.Parse(ua.Value.Trim(), Execution.TypeCastHelper.DecimalLexicalStyles, CultureInfo.InvariantCulture),
+                Xdm.XsAnyUri uri => decimal.Parse(uri.Value.Trim(), Execution.TypeCastHelper.DecimalLexicalStyles, CultureInfo.InvariantCulture),
                 _ => Convert.ToDecimal(arg, CultureInfo.InvariantCulture)
             };
             return ValueTask.FromResult<object?>(Execution.TypeCastHelper.UnsignedZero(result));

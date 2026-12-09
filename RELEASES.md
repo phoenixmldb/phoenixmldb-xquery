@@ -1,5 +1,155 @@
 # Release History
 
+## 3.3.0 — 2026-12-09
+
+XQuery Update 3.0; nodes from other stores are read in the store that holds them; built-in
+functions check the types of their arguments. Requires PhoenixmlDb.Core 2.8.1. Ships `net11.0`
+next to `net8.0` and `net10.0`. W3C QT3: 31,294 of 31,325 (31 failing). W3C XQUTS 1.0.1: 676 of
+815 with the results of XQuery Update 3.0 where 3.0 changed them (623 under the suite's own
+XQuery Update 1.0 results).
+
+Upgrade PhoenixmlDb.Core, PhoenixmlDb.XQuery and PhoenixmlDb.Xslt together.
+
+### Breaking — read this when you upgrade
+
+- **`IMetadataProvider` returns every value of a key, typed** (#398). `GetMetadata` returns
+  `IReadOnlyList<XdmValue>` (was `byte[]?`), and `GetAllMetadata` returns
+  `(string Key, IReadOnlyList<XdmValue> Values)` pairs. `DelegateMetadataProvider` takes delegates
+  of the same shapes. `phx:metadata($node, $key)` returns `item()*` at the stored types, and
+  `phx:metadata($node)` returns `map(xs:string, item()*)`. A key written as a QName or in Clark
+  notation is `Q{uri}local`. A `$node` that is not a node, or a `$key` that is empty or not a string
+  or QName, is XPTY0004.
+- **Built-in functions check the item types of their arguments** (#443, #450). A wrong type is
+  XPTY0004 (FOTY0013 for a map or function where an atomic value is needed). Examples:
+  `name('x')` gave `""`; `substring($s, '2')` and `format-integer('5', 'w')` gave a result;
+  `year-from-date('2020-01-01')` gave 2020. Write `xs:date('2020-01-01')`, and pass nodes and
+  numbers where the function declares them. A function declared under a built-in's name and arity
+  converts its arguments as the built-in does.
+- **Node constructors need a node store that builds nodes** (#445, this release). With none
+  (`new QueryEngine()` with no node provider), node constructors, `fn:parse-xml`,
+  `fn:parse-xml-fragment`, `fn:analyze-string` and `fn:json-to-xml` raise `phx:XPDY9004`.
+  `string(text { 'x' })` gave `x`; `fn:parse-xml` returned a .NET object, not a node. Give the
+  engine a node provider that builds nodes, such as an `XdmDocumentStore`.
+- **A node from outside that no store holds is `phx:XPDY9002`** (#412). A node with no store,
+  passed as an external variable or the context item, that the engine's `IXdmNodeStore` does not
+  hold was read in the query's store; it is now this error.
+- **XQuery Update 3.0 errors** (#428, #430, #431, #434, #436, #440, #452). Queries that ran
+  before now fail:
+  - an updating expression where a simple one is required is XUST0001;
+  - a dynamic call of an updating function is XUDY0038 (use `invoke updating`);
+  - a function test with no updating assertion matches only simple functions;
+  - two attributes of one name on an element is XUDY0021; a prefix bound to another URI is
+    XUDY0023, and one prefix bound to two URIs on one element is XUDY0024;
+  - inserting a map or a function is XQTY0105;
+  - a sequence as the new name of a rename is XPTY0004, and so is a processing instruction renamed
+    to an `xs:QName`; with a default element namespace, an element renamed to an unprefixed name
+    is in that namespace;
+  - the target and content checks of XQuery Update 3.0 §5.
+- **The generated parser's token and rule numbers change** (#434). The new token `KW_INVOKE` and
+  the new rule `updatingFunctionCall` shift the `int` values that follow them.
+- **An unknown serialization method is an error** (#439). A method that is not one of
+  Serialization 3.1, or in another case (`XML`), is SEPM0016 (SEPM0017 in an
+  `output:serialization-parameters` element); it gave adaptive output. Write the method in lower
+  case. The `xquery` tool reads `output:method` the same way.
+- **Names in sequence types** (this release). In XQuery, an unprefixed element name in a sequence
+  type is in the default element namespace (it matched every namespace), and an undeclared prefix
+  in an element or attribute name is XPST0081. `instance of`, `typeswitch`, `treat as`, typed
+  bindings and function types test the namespace of every name.
+- **A type name's `xs` prefix takes its binding** (#414), and a constructor's `xmlns` hides the
+  prolog's.
+- **A partial application converts its fixed arguments when it is made** (#464, this release). A
+  fixed argument of the wrong type is XPTY0004 there, also when the partial function is never
+  called. An array given to a partial application of a built-in is atomized; a map is FOTY0013.
+- **`xs:decimal` from a string takes only the XSD lexical form** (this release). `"1,000"` and
+  `"5-"` are FORG0001; they gave 1000 and -5.
+- **Host note:** after `ApplyUpdates`, adjacent text nodes are merged and empty text nodes are
+  removed (#440). A host that indexes text nodes must index the changed parents again.
+
+### Added
+
+- **XQuery Update 3.0**: `invoke updating`, `%updating` function tests, `fn:put` (written only
+  where the resource policy allows it, or through the host's resolver), and the order of
+  applying updates of §8.2.3 (#428–#438, #447, #452).
+- **For hosts that apply updates** (#437, #438): `QueryExecutionContext.DeferPendingUpdates`,
+  `PendingUpdateApplicator.ApplyUpdates`, `ExecutionPlan.IsUpdating`, `XdmDocumentStore.NodeCount`,
+  and `PutPrimitive` (now public) with `Uri`, `Parameters` and `Method`.
+- **`XdmDocumentStore.MarkReadOnly(XdmDocument)`** (#419): an update of a node of a marked
+  document is `phx:XUDY9001`, and nothing is changed.
+- **`IDocumentResolver.TryResolveCollection`** (#420), a default interface member: a collection
+  that exists and is empty is the empty sequence, not FODC0002.
+- **Execution tracing** (#469): `PhysicalOperator.Location` and
+  `QueryExecutionContext.TraceListener`.
+- **Index lookups with namespaces** (this release): `IIndexCatalog.LookupValueIndex` has an
+  overload with `IndexPathStep` names (namespace URI and local name), and `IndexLookupOperator`
+  has `ExpectedElementPath` and `ExpectedAttribute`. A catalog that does not implement the new
+  overload gets no index plan.
+- **`phx:indent-style`** takes the value `saxon-he-10` for `fn:serialize` (#421, #426, #427).
+- **The `xquery` tool: `--xinclude-root <directory>`** (this release) turns XInclude on for the
+  documents the tool reads, and reads local files only below the given folders.
+
+### Changed
+
+- **A node is read in the store that holds it** (#412, #449, #463, #466, this release): its
+  children, attributes, parent, names, namespaces, string value, `fn:root`, `fn:base-uri`,
+  `fn:id`, `fn:element-with-id`, `fn:idref` and `fn:deep-equal`. Two nodes of two stores are two
+  nodes for `is`, `union`, `intersect`, `except` and document order, and `generate-id` tells them
+  apart. A constructor copies a node of another store into its own store.
+- **XInclude with no resource policy reads only inside the source document's folder** (from
+  Core 2.8.0). Under a resource policy, the host's `MaxResourceRequests` and
+  `MaxTotalResourceBytes` apply to XInclude (this release).
+- **A relative entity or DTD name with no absolute base URI is refused** by the policy's XML
+  resolver; it was resolved against the current directory (this release).
+- **Schema imports under two resource policies** (this release): a namespace loaded under one
+  policy counts for an import under another only when that policy gives one of the import's
+  locations; otherwise XQST0059.
+- **A shared schema provider** (this release): an import, schema text, the fn schemas or a new
+  pattern time limit make the new schema set beside the old one, and the provider takes it only
+  when it is complete.
+- **Serialization**: the xhtml method follows Serialization 3.1 §6 (#423), and with
+  `html-version` 5 writes empty elements as `<br/>` (#427); the text method writes a space only
+  between adjacent atomic values (#442); the xml method writes the document type declaration of
+  `doctype-system` (#448).
+
+### Fixed
+
+- `fn:collection` behind a `ResourcePolicy` finds the registered collections (#420).
+- XQuery Update: insert and replace place copies of their source nodes (#406); inserting and
+  replacing attributes changes the element's attributes (#407); rename puts the node in the new
+  name's namespace (#409); conflicting updates are XUDY0015, XUDY0016 and XUDY0017, and a modify
+  clause that changes a node its copy did not make is XUDY0014 (#417); pending updates are applied
+  at every entry point (#416); an attribute renamed into a namespace gets a prefix (this
+  release); update content in another store is copied before it is used (#465, this release).
+- Two declarations of one function under different prefixes are XQST0034 (this release).
+- `idiv` with a result outside the 64-bit range gives an `xs:integer`, and integer arithmetic at
+  the limits of the 64-bit range is exact (`mod -1` is 0) (this release).
+- `fn:parse-html` returns a document node (this release).
+- `and` and `or` give the boolean value of their complete operands (#468).
+- Text with a prefix for an external `xs:QName` variable is XPTY0117 (#467).
+- Map keys with the same text are one key; `map:merge` with `combine` collects the values once
+  (#462).
+- Values of types derived from `xs:integer` are promoted to `xs:double` for built-ins (#461).
+- `fn:innermost` and `fn:outermost` compare nodes (#453).
+- `fn:function-lookup` finds a function declared in the query's own namespace (#410).
+- `xs:dateTimeStamp` is a type of its own (#400); `format-dateTime` takes the width of a `z`
+  timezone with no presentation modifier (#396).
+- In XPath 1.0 compatibility mode an empty node-set compared with a boolean is `false()` (#399).
+- Every element `fn:json-to-xml` makes has the fn namespace in scope (#397).
+- `xsi:nil` is found by its namespace, not the `xsi` prefix (#413).
+- `switch` atomizes an element through the query's store (this release).
+- A copy of a node with no store whose children the query's store does not have is FODC0002
+  (this release).
+- An empty collection is the empty sequence where the resolver says it exists (#420).
+
+### Documentation
+
+- `QueryEngine`: what the queries of one engine share (the schema provider, its pattern time
+  limit, and the schemas a query imports), and the rule for a lower `RegexMatchTimeout` (this
+  release).
+
+### Known issues
+
+- `fn:transform` with the delivery format `document` can return a string.
+
 ## 3.2.0 — 2026-11-18
 
 Full text by XQuery and XPath Full Text 3.0, with no Lucene dependency; directory collections; two

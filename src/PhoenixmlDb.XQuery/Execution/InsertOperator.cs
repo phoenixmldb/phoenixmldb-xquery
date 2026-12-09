@@ -56,7 +56,7 @@ public sealed class InsertOperator : PhysicalOperator
             : await UpdateTargets.SingleAsync(Target, context, "insert expression", "XUTY0006",
                 "element, text, comment or processing instruction",
                 static n => n is XdmElement or XdmText or XdmComment or XdmProcessingInstruction).ConfigureAwait(false);
-        if (!into && !UpdateTargets.HasParent(targetNode))
+        if (!into && !UpdateTargets.HasParent(targetNode, context))
             throw new XQueryRuntimeException("XUDY0029", "insert expression: the target of before or after has no parent.");
         if (attributes && into && targetNode is not XdmElement)
             throw new XQueryRuntimeException("XUTY0022", "insert expression: attributes cannot be inserted into a document node.");

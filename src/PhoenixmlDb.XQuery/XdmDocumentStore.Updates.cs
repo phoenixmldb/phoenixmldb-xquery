@@ -32,12 +32,24 @@ public sealed partial class XdmDocumentStore : IUpdatableNodeStore, IAttributeUp
     /// registered here as it was, it replaced the node of this store with the same id, and its subtree
     /// was looked up among this store's nodes. It is imported instead (<see cref="ForeignTreeImporter"/>):
     /// a copy of its subtree, with ids of this store and no parent; the node itself is not changed. A
-    /// node of this store, or of none, is registered.
+    /// node of no store (one a host made) is copied too, with its subtree read here (the only place
+    /// its ids can be read; PendingUpdateApplicator has checked that this store has them): new nodes
+    /// with ids of this store, so the nodes it names keep their own parents. It was registered as it
+    /// was, keeping the host's id and no string value, with its children named but not added.
     /// </summary>
     private XdmNode Own(XdmNode node)
     {
         if (node.Store is { } other && !ReferenceEquals(other, this))
             return ForeignTreeImporter.ImportIfForeign(node, this);
+        // An element or document node with no store names children: those are copied. A leaf (an
+        // attribute, text, comment or processing instruction) names none and is registered as before.
+        if (node.Store is null && node is XdmElement or XdmDocument)
+        {
+            if (_nodes.TryGetValue(node.Id, out var held) && ReferenceEquals(held, node))
+                return node;
+            var copyId = Execution.ElementConstructorOperator.DeepCopyNode(node, this, node.Document, parentId: null);
+            return _nodes[copyId];
+        }
         if (node.Store is null || !_nodes.ContainsKey(node.Id))
             RegisterNode(node);
         return node;

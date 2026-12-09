@@ -30,7 +30,7 @@ public sealed class BaseUri0Function : XQueryFunction
                     "Context item for fn:base-uri() is not a node");
             return ValueTask.FromResult<object?>(null);
         }
-        var uri = BaseUriFunction.ComputeBaseUri(node, qec.NodeProvider);
+        var uri = BaseUriFunction.ComputeBaseUriInOwnStore(node, qec.NodeProvider);
         return ValueTask.FromResult<object?>(uri != null ? new XsAnyUri(uri) : null);
     }
 }

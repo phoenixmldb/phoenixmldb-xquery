@@ -33,7 +33,7 @@ public sealed class DeleteOperator : PhysicalOperator
         }
         foreach (var item in targets)
         {
-            if (UpdateTargets.HasParent((XdmNode)item!))
+            if (UpdateTargets.HasParent((XdmNode)item!, context))
                 context.PendingUpdates.AddDelete(item!);
         }
 

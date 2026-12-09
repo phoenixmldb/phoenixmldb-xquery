@@ -33,7 +33,7 @@ public sealed class PerNodeStepOperator : PhysicalOperator
     {
         QueryExecutionContext.Trace(context, this);
         var results = new List<XdmNode>();
-        var seen = new HashSet<(ulong, NodeId)>();
+        var seen = new HashSet<XdmNode>(PhoenixmlDb.XQuery.Execution.NodeIdentity.For(context).Nodes);
 
         await foreach (var item in Input.ExecuteGuarded(context))
         {
@@ -108,14 +108,14 @@ public sealed class PerNodeStepOperator : PhysicalOperator
             // Add to combined results with deduplication
             foreach (var fi in filtered)
             {
-                if (fi is XdmNode node && seen.Add(node.DocumentOrderKey))
+                if (fi is XdmNode node && seen.Add(node))
                     results.Add(node);
             }
         }
 
         // Sort combined results into document order
         if (results.Count > 1)
-            results.Sort(XdmNode.CompareDocumentOrder);
+            results.Sort(PhoenixmlDb.XQuery.Execution.NodeIdentity.For(context).Compare);
         foreach (var r in results)
             yield return r;
     }

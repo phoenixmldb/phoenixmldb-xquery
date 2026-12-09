@@ -38,9 +38,15 @@ namespace PhoenixmlDb.XQuery;
 /// }
 /// </code>
 /// </example>
-public sealed partial class XdmDocumentStore : INodeBuilder, IDocumentResolver, Security.IHostDocumentBuilder, IXdmNodeStore
+public sealed partial class XdmDocumentStore : INodeBuilder, IDocumentResolver, Security.IHostDocumentBuilder, IXdmNodeStore, Execution.IOrderedOwner
 {
+    // Its number among owners, taken when it is made: trees of two stores are in the order the stores were made.
+    private readonly long _ownerNumber = Execution.NodeIdentity.NextOwnerNumber();
+    long Execution.IOrderedOwner.OwnerNumber => _ownerNumber;
     private readonly Dictionary<NodeId, XdmNode> _nodes = new();
+
+    /// <summary>The nodes this store holds, for the parent of an update target whose Parent is not set (UpdateParents).</summary>
+    internal IEnumerable<XdmNode> HeldNodes => _nodes.Values;
 
     /// <summary>
     /// The number of nodes this store holds: every node of every document it loaded or built,
@@ -115,6 +121,15 @@ public sealed partial class XdmDocumentStore : INodeBuilder, IDocumentResolver, 
     /// <c>copy</c> clause (<c>copy $c := $node modify ... return $c</c>), have roots of their own
     /// and can be updated, also in this store.
     /// </para>
+    /// <para>
+    /// <see cref="Execution.PendingUpdateApplicator.ApplyUpdates"/> and
+    /// <see cref="Execution.PendingUpdateApplicator.Apply"/> with this store both raise
+    /// <c>phx:XUDY9001</c> for a target of the document, found by the node's id in this store. A node
+    /// of the document in the content of an insert or a replace is copied. The members a host calls
+    /// directly are not checked: <see cref="RegisterNode"/>, a load of another document under the
+    /// document's URI, and the members of <see cref="Execution.IUpdatableNodeStore"/> called on this
+    /// store. A host does not call them for a document it marked.
+    /// </para>
     /// </remarks>
     /// <param name="document">A document this store loaded.</param>
     /// <exception cref="ArgumentException">The document is not one of this store's.</exception>
@@ -140,6 +155,37 @@ public sealed partial class XdmDocumentStore : INodeBuilder, IDocumentResolver, 
         return current is XdmDocument root && _readOnlyDocuments.Contains(root.Id) && ReferenceEquals(GetNode(root.Id), root)
             ? root
             : null;
+    }
+
+    /// <summary>
+    /// Whether the node this store has under <paramref name="id"/> is in a read-only document
+    /// (<see cref="MarkReadOnly"/>): found from that node through the parents this store holds, by id
+    /// (a parent that is not set is the node that lists it, <see cref="Execution.UpdateParents"/>).
+    /// </summary>
+    /// <param name="id">The id of the node in this store.</param>
+    /// <param name="document">The read-only document, when this store still has it.</param>
+    internal bool HoldsReadOnly(NodeId id, out XdmDocument? document)
+    {
+        document = null;
+        if (_readOnlyDocuments is null)
+            return false;
+        var visited = new HashSet<NodeId>();
+        var current = id;
+        while (visited.Add(current))
+        {
+            if (_readOnlyDocuments.Contains(current))
+            {
+                document = GetNode(current) as XdmDocument;
+                return true;
+            }
+            if (GetNode(current) is not { } node)
+                return false;
+            var parent = Execution.UpdateTargets.HasParent(node) ? node.Parent : Execution.UpdateParents.Find(node, this);
+            if (parent is not { } next)
+                return false;
+            current = next;
+        }
+        return false;
     }
 
     /// <summary>

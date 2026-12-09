@@ -68,6 +68,7 @@ public sealed class DynamicPartialApplicationOperator : PhysicalOperator
             }
         }
 
-        yield return new PartiallyAppliedItem(func, fixedValues, isPlaceholder, PlaceholderCount);
+        // XQuery 3.1 §3.1.5.1: the fixed arguments are converted when the partial function is made.
+        yield return PartiallyAppliedItem.CreateConverted(func, fixedValues, isPlaceholder, PlaceholderCount, context);
     }
 }

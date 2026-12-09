@@ -43,6 +43,7 @@ public sealed class TransformOperator : PhysicalOperator
         context.PushNodeProvider(store);
 
         var copies = new List<(PhoenixmlDb.Core.QName Variable, PhoenixmlDb.Core.NodeId Id)>(CopyBindings.Count);
+        var handedOver = false;
         try
         {
             // Phase 1: Evaluate copy bindings — deep-copy each source node
@@ -111,7 +112,7 @@ public sealed class TransformOperator : PhysicalOperator
                 // A modify clause changes copies; it cannot store anything (XQUF 3.0 §5.6).
                 if (modifyPul.Primitives.Any(static p => p is Ast.PutPrimitive))
                     throw new XQueryRuntimeException("XUDY0037", "fn:put cannot be called in the modify clause of a copy modify expression");
-                PendingUpdateApplicator.RequireCompatible(modifyPul);
+                PendingUpdateApplicator.RequireCompatible(modifyPul, context);
                 PendingUpdateApplicator.Apply(modifyPul, store);
 
                 // An update can replace a node object (rename and replace value make a new object
@@ -131,6 +132,11 @@ public sealed class TransformOperator : PhysicalOperator
             {
                 foreach (var node in store.AllNodes)
                     outerBuilder.RegisterNode(node);
+                // The copies are now nodes of that store, and a later update changes them there:
+                // their text is read from it. It was read from this store's lists, which no later
+                // update changes, so a copy kept its old text.
+                if (outerBuilder is XdmDocumentStore owner)
+                    handedOver = store.HandOver(owner);
             }
 
             // Phase 4: Evaluate and yield the return clause
@@ -143,6 +149,10 @@ public sealed class TransformOperator : PhysicalOperator
         {
             context.PopNodeProvider();
             context.PopScope();
+            // Nothing reads this store's nodes after it is popped: the copies' text is read in
+            // the store that holds them, and this store's lists would only keep them in memory.
+            if (handedOver)
+                store.ReleaseAfterHandOver();
         }
     }
 }

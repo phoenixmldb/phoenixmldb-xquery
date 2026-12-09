@@ -138,7 +138,7 @@ internal static class UpdateTargets
         {
             if (text is null)
                 return;
-            var store = builder ?? throw new InvalidOperationException(
+            var store = builder ?? throw NodeConstruction.NoBuilder(
                 $"{expression}: no node store can make the text node of its atomic values (the query has no store that builds nodes, and the target's store does not).");
             var node = new XdmText { Id = store.AllocateId(), Document = new DocumentId(0), Value = text.ToString() };
             store.RegisterNode(node);
@@ -149,20 +149,38 @@ internal static class UpdateTargets
 
     /// <summary>
     /// The store that the content of an insert or replace expression is made and copied in: the copy
-    /// modify overlay, or the query's store. A host may give the query no store that builds nodes: it
-    /// is then a new store for a target in an <see cref="XdmDocumentStore"/>, which copies a node of
-    /// another store when the update is applied, so nothing is made in that store before. A target in
-    /// another store keeps its own.
+    /// modify overlay; for a target in an <see cref="XdmDocumentStore"/>, a new store of this update,
+    /// which the target's store imports from when the list is applied, so nothing is made in the
+    /// query's store or the target's before; otherwise the query's store, or the target's. The
+    /// content was copied into the query's store, and a list that was refused after it left the
+    /// copies there.
     /// </summary>
     internal static INodeBuilder? ContentStore(XdmNode target, QueryExecutionContext context)
-        => (INodeBuilder?)context.UpdateTargetStore ?? context.NodeStore as INodeBuilder
-            ?? (target.Store is XdmDocumentStore ? new XdmDocumentStore() : target.Store as INodeBuilder);
+        => (INodeBuilder?)context.UpdateTargetStore
+            ?? (target.Store is XdmDocumentStore ? new XdmDocumentStore()
+                : context.NodeStore as INodeBuilder ?? target.Store as INodeBuilder);
 
     internal static bool HasParent(XdmNode node) => node.Parent is { } parent && parent != NodeId.None;
 
-    /// <summary>The parent of <paramref name="node"/>, or <c>null</c>.</summary>
+    /// <summary>
+    /// The parent of <paramref name="node"/>: its Parent, or, when that is not set, the node its store lists
+    /// it under (<see cref="UpdateParents"/>; a host can build a tree without setting Parent). <c>null</c> when
+    /// it has none.
+    /// </summary>
+    internal static NodeId? ParentIdOf(XdmNode node, QueryExecutionContext context)
+        => HasParent(node) ? node.Parent : UpdateParents.Find(node, node.Store switch
+        {
+            IUpdatableNodeStore own => own,
+            null => context.NodeStore as IUpdatableNodeStore,
+            _ => null,
+        });
+
+    /// <inheritdoc cref="ParentIdOf"/>
+    internal static bool HasParent(XdmNode node, QueryExecutionContext context) => ParentIdOf(node, context) is not null;
+
+    /// <summary>The parent of <paramref name="node"/> (<see cref="ParentIdOf"/>), or <c>null</c>.</summary>
     internal static XdmNode? ParentOf(XdmNode node, QueryExecutionContext context)
-        => HasParent(node) ? context.LoadNode(node, node.Parent) : null;
+        => ParentIdOf(node, context) is { } parent ? context.LoadNode(node, parent) : null;
 
     // What content processing makes of an item of an insertion or replacement sequence (XQuery 3.1
     // §3.9.1.3, which §5.1 and §5.3.1 follow): an attribute stays an attribute; a document node is
@@ -210,9 +228,26 @@ internal static class UpdateTargets
     }
 
     /// <summary>The binding an attribute's name implies.</summary>
-    internal static (string Prefix, string Uri)? ImpliedBinding(XdmAttribute attribute)
-        => ImpliedBinding(attribute.Prefix,
-            attribute.Namespace == NamespaceId.None ? "" : attribute.Store?.GetNamespaceUri(attribute.Namespace) ?? "", element: false);
+    internal static (string Prefix, string Uri)? ImpliedBinding(XdmAttribute attribute, QueryExecutionContext? context)
+        => ImpliedBinding(attribute.Prefix, NamespaceUriOf(attribute, attribute.Namespace, context), element: false);
+
+    /// <summary>
+    /// The URI of the namespace id <paramref name="id"/> of <paramref name="node"/>, read as
+    /// <see cref="NodeNamespaces.UriOf"/> reads it: the empty string for no namespace, else from the
+    /// node's own store, or, for a node no store holds (a copy of a copy modify expression), from
+    /// the context's stores. The URI was asked of the node's store alone, and a node with no store
+    /// read as no namespace: an attribute of a copy, inserted with a prefix its new owner binds, was
+    /// refused with XUDY0023. An id that no store knows is FODC0002, as when such a node is copied
+    /// (<see cref="ForeignTreeImporter"/>): no name is read for it, and nothing is changed.
+    /// </summary>
+    internal static string NamespaceUriOf(XdmNode node, NamespaceId id, QueryExecutionContext? context)
+    {
+        if (id == NamespaceId.None)
+            return "";
+        return NodeNamespaces.UriOf(node, id, context)
+            ?? throw new XQueryRuntimeException("FODC0002",
+                $"Node {node} is from another node store, which does not know its namespace id {id.Value}.");
+    }
 
     /// <summary>
     /// The attributes an insert or replace expression adds to <paramref name="owner"/>: a binding
@@ -226,7 +261,7 @@ internal static class UpdateTargets
         var added = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var attribute in attributes)
         {
-            if (ImpliedBinding(attribute) is not { } binding)
+            if (ImpliedBinding(attribute, context) is not { } binding)
                 continue;
             if (owner is not null && (inScope ??= InScopeNamespaces(owner, context)).TryGetValue(binding.Prefix, out var existing)
                 && existing != binding.Uri)

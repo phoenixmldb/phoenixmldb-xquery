@@ -57,18 +57,18 @@ public sealed class AxisNavigationOperator : PhysicalOperator
         }
         if (input is object?[] nodes && nodes.Length > 1 && needsSort)
         {
-            var seen = new HashSet<(ulong, NodeId)>();
+            var seen = new HashSet<XdmNode>(PhoenixmlDb.XQuery.Execution.NodeIdentity.For(context).Nodes);
             var collected = new List<XdmNode>();
             foreach (var item in nodes)
             {
                 context.CancellationToken.ThrowIfCancellationRequested();
                 if (RequireNode(item) is not { } node) continue;
                 foreach (var related in NavigateAxis(node, context))
-                    if (MatchesNodeTest(related, context) && seen.Add(related.DocumentOrderKey))
+                    if (MatchesNodeTest(related, context) && seen.Add(related))
                         collected.Add(related);
             }
             if (collected.Count > 1)
-                collected.Sort(XdmNode.CompareDocumentOrder);
+                collected.Sort(PhoenixmlDb.XQuery.Execution.NodeIdentity.For(context).Compare);
             foreach (var r in collected)
                 results.Add(r);
             return SyncResultOf(results);
@@ -131,7 +131,7 @@ public sealed class AxisNavigationOperator : PhysicalOperator
         {
             if (RequireNode(item) is not { } node)
                 continue;
-            if (ordered.Count > 0 && XdmNode.CompareDocumentOrder(ordered[^1], node) >= 0)
+            if (ordered.Count > 0 && PhoenixmlDb.XQuery.Execution.NodeIdentity.For(context).Compare(ordered[^1], node) >= 0)
                 return null;
             ordered.Add(node);
         }
@@ -144,11 +144,11 @@ public sealed class AxisNavigationOperator : PhysicalOperator
             var start = results.Count;
             AddChildren(parent, context, results);
             if (sorted && start > 0 && results.Count > start
-                && XdmNode.CompareDocumentOrder((XdmNode)results[start - 1]!, (XdmNode)results[start]!) > 0)
+                && PhoenixmlDb.XQuery.Execution.NodeIdentity.For(context).Compare((XdmNode)results[start - 1]!, (XdmNode)results[start]!) > 0)
                 sorted = false;
         }
         if (!sorted)
-            results.Sort(static (a, b) => XdmNode.CompareDocumentOrder((XdmNode)a!, (XdmNode)b!));
+            results.Sort((a, b) => PhoenixmlDb.XQuery.Execution.NodeIdentity.For(context).Compare((XdmNode)a!, (XdmNode)b!));
         return results;
     }
 
@@ -219,18 +219,18 @@ public sealed class AxisNavigationOperator : PhysicalOperator
                 yield break;
             }
             var results = new List<XdmNode>();
-            var seen = new HashSet<(ulong, NodeId)>();
+            var seen = new HashSet<XdmNode>(PhoenixmlDb.XQuery.Execution.NodeIdentity.For(context).Nodes);
             foreach (var node in inputs!)
             {
                 foreach (var related in NavigateAxis(node, context))
                 {
-                    if (MatchesNodeTest(related, context) && seen.Add(related.DocumentOrderKey))
+                    if (MatchesNodeTest(related, context) && seen.Add(related))
                         results.Add(related);
                 }
             }
             // Sort by NodeId for document order
             if (results.Count > 1)
-                results.Sort(XdmNode.CompareDocumentOrder);
+                results.Sort(PhoenixmlDb.XQuery.Execution.NodeIdentity.For(context).Compare);
             foreach (var r in results)
                 yield return r;
         }
@@ -333,6 +333,18 @@ public sealed class AxisNavigationOperator : PhysicalOperator
             node.AttachStore(store);
         return node;
     }
+
+    /// <summary>
+    /// The reader of the ancestors of <paramref name="start"/> for
+    /// <see cref="GatherInScopeNamespaces"/>: the node's own store, as one tree never mixes stores;
+    /// for a node no store holds, the context's loader, then <paramref name="nodeStore"/>, as
+    /// before. The loader was asked first for every node, and an id the node's own store did not
+    /// have was then looked up in the context's store, which has other nodes under the same ids.
+    /// </summary>
+    internal static Func<NodeId, XdmNode?> AncestorReader(XdmNode start, QueryExecutionContext? context, INodeStore? nodeStore)
+        => start.Store is { } own
+            ? own.GetNode
+            : id => context?.LoadNode(start, id) ?? nodeStore?.GetNode(id);
 
     /// <summary>
     /// Gathers the in-scope namespace bindings of <paramref name="elem"/> — its own declarations
@@ -737,19 +749,7 @@ public sealed class AxisNavigationOperator : PhysicalOperator
                 else
                     nodeNsW = node is XdmElement e ? e.Namespace : NamespaceId.None;
 
-                // NamespaceIds may collide between compiler and document store (they use
-                // independent ID counters starting from the same base). Always verify via
-                // URI string comparison when a NamespaceResolver is available.
-#pragma warning disable CA1508 // NamespaceUri is nullable; analyzer false positive from branch pruning
-                if (context?.NamespaceResolver != null && test.NamespaceUri != null)
-#pragma warning restore CA1508
-                {
-                    if (nodeNsW == NamespaceId.None)
-                        return string.IsNullOrEmpty(test.NamespaceUri);
-                    var nodeUri = context.NamespaceUriOf(node, nodeNsW);
-                    return nodeUri != null && nodeUri == test.NamespaceUri;
-                }
-                return nodeNsW == test.ResolvedNamespace.Value;
+                return NamespacesMatch(node, nodeNsW, test, context);
             }
             return false;
         }
@@ -778,20 +778,8 @@ public sealed class AxisNavigationOperator : PhysicalOperator
         };
 
         // Check namespace using resolved NamespaceId (set during static analysis).
-        // NamespaceIds may collide between compiler and document store (they use
-        // independent ID counters starting from the same base). Always verify via
-        // URI string comparison when a NamespaceResolver is available.
         if (test.ResolvedNamespace.HasValue)
-        {
-            if (context?.NamespaceResolver != null && test.NamespaceUri != null)
-            {
-                if (nodeNs == NamespaceId.None)
-                    return string.IsNullOrEmpty(test.NamespaceUri);
-                var nodeUri = context.NamespaceUriOf(node, nodeNs);
-                return nodeUri != null && nodeUri == test.NamespaceUri;
-            }
-            return nodeNs == test.ResolvedNamespace.Value;
-        }
+            return NamespacesMatch(node, nodeNs, test, context);
 
         // No resolved namespace — unprefixed name matches only no-namespace nodes
         return nodeNs == NamespaceId.None;
@@ -850,7 +838,7 @@ public sealed class AxisNavigationOperator : PhysicalOperator
         // NamespaceResolver is available, compare by URI string exactly as NamespacesMatch
         // does — otherwise the target namespace is silently ignored and the test matches
         // nothing. Martin Honnen 2026-07-30: self::attribute(x:expand-text).
-        if (test.NamespaceUri != null && context?.NamespaceResolver != null)
+        if (test.NamespaceUri != null && (context?.NamespaceResolver != null || node.Store != null))
             return NamespacesMatch(node, nodeNs, test, context);
 
         return nodeNs == NamespaceId.None;
@@ -863,13 +851,23 @@ public sealed class AxisNavigationOperator : PhysicalOperator
     /// different numeric IDs for the same URI (or the test's URI may never have been
     /// interned in the runtime store at all, as with EQName Q{...} in kind tests).
     /// </summary>
+    /// <remarks>
+    /// NamespaceIds may collide between the compiler and a document store (they use independent
+    /// counters from the same base), so the test is by URI. A node a store holds has the URI its own
+    /// store gives (<see cref="NodeNamespaces"/>),
+    /// also when the context has no namespace resolver; it was compared by number then, and an
+    /// element of another store matched a test of another namespace. A node no store holds keeps
+    /// the context's resolver, or the number when there is none.
+    /// </remarks>
     private static bool NamespacesMatch(XdmNode node, NamespaceId nodeNs, NameTest test, QueryExecutionContext? context)
     {
-        if (context?.NamespaceResolver != null && test.NamespaceUri != null)
+        if (test.NamespaceUri != null && (node.Store != null || context?.NamespaceResolver != null))
         {
             if (nodeNs == NamespaceId.None)
                 return string.IsNullOrEmpty(test.NamespaceUri);
-            var nodeUri = context.NamespaceUriOf(node, nodeNs);
+            var nodeUri = node.Store != null
+                ? NodeNamespaces.UriOf(node, nodeNs, context)
+                : context!.NamespaceUriOf(node, nodeNs);
             return nodeUri != null && nodeUri == test.NamespaceUri;
         }
         return nodeNs == test.ResolvedNamespace!.Value;

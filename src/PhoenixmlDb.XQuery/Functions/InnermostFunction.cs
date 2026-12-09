@@ -32,11 +32,11 @@ public sealed class InnermostFunction : XQueryFunction
         // Deduplicate by document-order key, preserving first occurrence. Keying on
         // DocumentOrderKey (not bare NodeId) keeps distinct cross-store nodes that share a
         // NodeId from collapsing into one (issue #188).
-        var seen = new HashSet<(ulong, NodeId)>();
+        var seen = new HashSet<XdmNode>(PhoenixmlDb.XQuery.Execution.NodeIdentity.For(context).Nodes);
         var nodeList = new List<XdmNode>();
         foreach (var n in nodes.OfType<XdmNode>())
         {
-            if (seen.Add(n.DocumentOrderKey))
+            if (seen.Add(n))
                 nodeList.Add(n);
         }
         // The ancestor test compares nodes, by the key that identifies a node, not ids: the nodes
@@ -56,7 +56,7 @@ public sealed class InnermostFunction : XQueryFunction
                 {
                     if (ParentOf(current, parentId, qec, context) is not XdmNode parent)
                         break;
-                    if (parent.DocumentOrderKey == node.DocumentOrderKey)
+                    if (PhoenixmlDb.XQuery.Execution.NodeIdentity.For(context).Same(parent, node))
                     {
                         hasDescendantInSet = true;
                         break;
@@ -69,7 +69,7 @@ public sealed class InnermostFunction : XQueryFunction
                 result.Add(node);
         }
         // Sort by document order (NodeId)
-        result.Sort(XdmNode.CompareDocumentOrder);
+        result.Sort(PhoenixmlDb.XQuery.Execution.NodeIdentity.For(context).Compare);
         // Return as object?[] (sequence), not List<object?> (which means XDM array)
         return ValueTask.FromResult<object?>(result.Count == 0 ? null
             : result.Count == 1 ? (object?)result[0] : result.Cast<object?>().ToArray());

@@ -28,6 +28,19 @@ public sealed class PolicyEnforcingResolver : IDocumentResolver
     private int _documentLoadCount;
     private int _textLoadCount;
 
+    /// <summary>
+    /// What a node the host's <see cref="IResourceResolver"/> returns (a document, the nodes of a
+    /// collection) is given as. An engine that reads a node's relations only in its own store sets it,
+    /// to give a node of another store as its own copy. Null: the node is given as it is.
+    /// </summary>
+    internal Func<XdmNode, XdmNode>? HostNodeImport { get; set; }
+
+    private XdmDocument? HostDocument(XdmDocument? document)
+        => document is null || HostNodeImport is not { } import ? document : (XdmDocument)import(document);
+
+    private IEnumerable<XdmNode>? HostNodes(IEnumerable<XdmNode>? nodes)
+        => nodes is null || HostNodeImport is not { } import ? nodes : nodes.Select(import);
+
     /// <summary>Creates a resolver enforcing <paramref name="policy"/> in front of <paramref name="inner"/>.</summary>
     public PolicyEnforcingResolver(IDocumentResolver? inner, ResourcePolicy policy)
     {
@@ -72,7 +85,7 @@ public sealed class PolicyEnforcingResolver : IDocumentResolver
             // A resolver that is the only source of resources decides for itself what it
             // serves; the policy's URI rules describe what the ENGINE may open, and here it
             // opens nothing.
-            var named = _custom.ResolveDocument(uri, ResourceAccessKind.ReadDocument);
+            var named = HostDocument(_custom.ResolveDocument(uri, ResourceAccessKind.ReadDocument));
             if (named != null)
                 return named;
             if (_custom.SuppliesAllContent)
@@ -94,7 +107,7 @@ public sealed class PolicyEnforcingResolver : IDocumentResolver
         var authorizedUri = _policy.Authorize(uri, ResourceAccessKind.ReadDocument);
         if (_custom != null && !IsRelativeName(uri))
         {
-            var doc = _custom.ResolveDocument(uri, ResourceAccessKind.ReadDocument);
+            var doc = HostDocument(_custom.ResolveDocument(uri, ResourceAccessKind.ReadDocument));
             if (doc != null)
                 return doc;
         }
@@ -162,7 +175,7 @@ public sealed class PolicyEnforcingResolver : IDocumentResolver
         // the host registered, or the documents it loaded, is left to serve.
         if (_custom is { SuppliesAllContent: true })
         {
-            return _custom.ResolveCollection(uri)
+            return HostNodes(_custom.ResolveCollection(uri))
                 ?? (_inner is XdmDocumentStore loaded
                     ? loaded.ResolveCollection(uri, authorizeRedirect: null, readByName: false)
                     : []);
@@ -174,7 +187,7 @@ public sealed class PolicyEnforcingResolver : IDocumentResolver
 
         if (_custom != null)
         {
-            var result = _custom.ResolveCollection(uri);
+            var result = HostNodes(_custom.ResolveCollection(uri));
             if (result != null)
                 return result;
         }
@@ -224,7 +237,7 @@ public sealed class PolicyEnforcingResolver : IDocumentResolver
     {
         if (_custom is { SuppliesAllContent: true })
         {
-            if (_custom.ResolveCollection(uri) is { } supplied)
+            if (HostNodes(_custom.ResolveCollection(uri)) is { } supplied)
             {
                 documents = supplied;
                 return true;
@@ -238,7 +251,7 @@ public sealed class PolicyEnforcingResolver : IDocumentResolver
         if (uri != null && !(_custom != null && IsRelativeName(uri)))
             authorized = _policy.Authorize(uri, ResourceAccessKind.ReadCollection).AbsoluteUri;
 
-        if (_custom?.ResolveCollection(uri) is { } result)
+        if (HostNodes(_custom?.ResolveCollection(uri)) is { } result)
         {
             documents = result;
             return true;

@@ -29,19 +29,14 @@ public sealed class Id2Function : XQueryFunction
         IReadOnlyList<object?> arguments,
         Ast.ExecutionContext context)
     {
-        var store = context.NodeStore;
         var nodeArg = arguments[1];
         // $node is node(): an atomic value is XPTY0004, not FODC0001 (QT3 fn-id-22, K2-SeqIDFunc-2).
         if (nodeArg is not null and not XdmNode)
             throw context.Error("XPTY0004", "The second argument of fn:id must be a node");
-        XdmDocument? doc = null;
-        if (nodeArg is XdmDocument d)
-            doc = d;
-        else if (nodeArg is XdmNode n && store != null)
-            doc = IdFunction.FindDocumentForNode(n, store);
-        if (doc == null)
+        var (doc, store) = IdFunction.TreeOf(nodeArg as XdmNode, context.NodeStore);
+        if (doc == null || store == null)
             throw context.Error("FODC0001", "FODC0001: No context document for fn:id");
 
-        return ValueTask.FromResult<object?>(IdFunction.FindElementsById(arguments[0], doc, store!));
+        return ValueTask.FromResult<object?>(IdFunction.FindElementsById(arguments[0], doc, store));
     }
 }

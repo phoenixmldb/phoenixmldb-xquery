@@ -21,19 +21,14 @@ public sealed class ElementWithId2Function : XQueryFunction
     {
         // element-with-id is like fn:id but only returns elements (not the parent of an xml:id attribute).
         // For DTD-validated documents, this behaves identically to fn:id.
-        var store = context.NodeStore;
         var nodeArg = arguments[1];
-        XdmDocument? doc = null;
-        if (nodeArg is XdmDocument d)
-            doc = d;
-        else if (nodeArg is XdmNode n && store != null)
-            doc = IdFunction.FindDocumentForNode(n, store);
+        var (doc, store) = IdFunction.TreeOf(nodeArg as XdmNode, context.NodeStore);
         if (nodeArg is not null and not XdmNode)
             throw new XQueryRuntimeException("XPTY0004", "fn:element-with-id: the second argument must be a node");
-        if (doc == null)
+        if (doc == null || store == null)
             throw new XQueryRuntimeException("FODC0001",
                 "fn:element-with-id: node is not in a tree rooted at a document node");
 
-        return ValueTask.FromResult<object?>(IdFunction.FindElementsWithId(arguments[0], doc, store!));
+        return ValueTask.FromResult<object?>(IdFunction.FindElementsWithId(arguments[0], doc, store));
     }
 }

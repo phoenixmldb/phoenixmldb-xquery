@@ -29,22 +29,24 @@ public sealed class IndexAwareQueryPlanOptimizer : IQueryPlanOptimizer
         if (path.InitialExpression != null) return null;
         if (path.Steps.Count < 1) return null;
 
-        var elementPath = new string[path.Steps.Count];
+        var elementPath = new IndexPathStep[path.Steps.Count];
         for (int i = 0; i < path.Steps.Count; i++)
         {
             var s = path.Steps[i];
             if (s.Axis != Axis.Child) return null;
-            if (s.NodeTest is not NameTest n || n.IsLocalNameWildcard) return null;
-            elementPath[i] = n.LocalName;
+            if (s.NodeTest is not NameTest n || n.IsLocalNameWildcard || n.IsNamespaceWildcard) return null;
+            elementPath[i] = StepOf(n);
             bool isLast = i == path.Steps.Count - 1;
             if (!isLast && s.Predicates.Count != 0) return null;
             if (isLast && s.Predicates.Count != 1) return null;
         }
 
-        if (!TryMatchAttributePredicate(path.Steps[^1].Predicates[0], out var attrName, out var predicate))
+        if (!TryMatchAttributePredicate(path.Steps[^1].Predicates[0], out var attribute, out var predicate))
             return null;
 
-        var coverage = _catalog.LookupValueIndex(container, elementPath, attrName!, predicate!);
+        // The names go to the catalog with their namespaces: local names alone give p:item and
+        // item the same index.
+        var coverage = _catalog.LookupValueIndex(container, elementPath, attribute!, predicate!);
         if (coverage == null) return null;
 
         return new IndexLookupOperator
@@ -52,8 +54,14 @@ public sealed class IndexAwareQueryPlanOptimizer : IQueryPlanOptimizer
             IndexName = coverage.IndexName,
             Predicate = predicate!,
             EstimatedSelectivity = coverage.EstimatedSelectivity,
+            ExpectedElementPath = elementPath,
+            ExpectedAttribute = attribute,
         };
     }
+
+    /// <summary>The name of a step, with its namespace URI (null for no namespace).</summary>
+    private static IndexPathStep StepOf(NameTest n)
+        => new(string.IsNullOrEmpty(n.NamespaceUri) ? null : n.NamespaceUri, n.LocalName);
 
     /// <summary>
     /// Tries to match a predicate expression of the form <c>@attr op literal</c>
@@ -61,16 +69,16 @@ public sealed class IndexAwareQueryPlanOptimizer : IQueryPlanOptimizer
     /// </summary>
     private static bool TryMatchAttributePredicate(
         XQueryExpression expr,
-        out string? attrName,
+        out IndexPathStep? attribute,
         out IndexPredicate? predicate)
     {
-        attrName = null;
+        attribute = null;
         predicate = null;
 
         if (expr is not BinaryExpression bin) return false;
 
         // Determine which side holds the attribute path and which holds the literal.
-        string? attr;
+        IndexPathStep? attr;
         object litValue;
         BinaryOperator op;
 
@@ -116,7 +124,7 @@ public sealed class IndexAwareQueryPlanOptimizer : IQueryPlanOptimizer
 
         if (predicate == null) return false;
 
-        attrName = attr;
+        attribute = attr;
         return true;
     }
 
@@ -143,13 +151,13 @@ public sealed class IndexAwareQueryPlanOptimizer : IQueryPlanOptimizer
     };
 
     /// <summary>
-    /// Returns true and sets <paramref name="attrName"/> if <paramref name="expr"/>
+    /// Returns true and sets <paramref name="attribute"/> if <paramref name="expr"/>
     /// is a bare relative attribute path (<c>@name</c> — single attribute-axis step,
-    /// no sub-predicates, non-wildcard).
+    /// no sub-predicates, no wildcard in the local name or the namespace).
     /// </summary>
-    private static bool TryExtractAttributeName(XQueryExpression expr, out string? attrName)
+    private static bool TryExtractAttributeName(XQueryExpression expr, out IndexPathStep? attribute)
     {
-        attrName = null;
+        attribute = null;
         if (expr is not PathExpression attrPath) return false;
         if (attrPath.IsAbsolute) return false;
         if (attrPath.InitialExpression != null) return false;
@@ -157,9 +165,9 @@ public sealed class IndexAwareQueryPlanOptimizer : IQueryPlanOptimizer
         var step = attrPath.Steps[0];
         if (step.Axis != Axis.Attribute) return false;
         if (step.NodeTest is not NameTest nt) return false;
-        if (nt.IsLocalNameWildcard) return false;
+        if (nt.IsLocalNameWildcard || nt.IsNamespaceWildcard) return false;
         if (step.Predicates.Count != 0) return false;
-        attrName = nt.LocalName;
+        attribute = StepOf(nt);
         return true;
     }
 
