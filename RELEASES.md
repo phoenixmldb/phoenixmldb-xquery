@@ -79,6 +79,8 @@ Upgrade PhoenixmlDb.Core, PhoenixmlDb.XQuery and PhoenixmlDb.Xslt together.
   that exists and is empty is the empty sequence, not FODC0002.
 - **Execution tracing** (#469): `PhysicalOperator.Location` and
   `QueryExecutionContext.TraceListener`.
+- **`QueryExecutionContext.FunctionCallDepth`** (#470): the current user-function call depth, for debuggers.
+- **`QueryExecutionContext.ReplaceVariable`** (#471): replaces the nearest in-scope binding of a variable, for debuggers; returns false when the name is external or not bound.
 - **Index lookups with namespaces** (this release): `IIndexCatalog.LookupValueIndex` has an
   overload with `IndexPathStep` names (namespace URI and local name), and `IndexLookupOperator`
   has `ExpectedElementPath` and `ExpectedAttribute`. A catalog that does not implement the new
