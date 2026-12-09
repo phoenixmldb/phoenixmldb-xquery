@@ -1336,6 +1336,9 @@ public sealed class QueryExecutionContext : Ast.ExecutionContext, IDisposable
         _functionCallDepth--;
     }
 
+    /// <summary>Current user-function call depth, for debugger stepping and diagnostics.</summary>
+    public int FunctionCallDepth => _functionCallDepth;
+
     /// <summary>
     /// Computes the effective boolean value of a value.
     /// </summary>
