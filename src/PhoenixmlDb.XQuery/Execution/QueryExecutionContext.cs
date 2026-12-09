@@ -775,6 +775,23 @@ public sealed class QueryExecutionContext : Ast.ExecutionContext, IDisposable
     }
 
     /// <summary>
+    /// Replaces the nearest in-scope binding for a debugger or other host. Returns false when the
+    /// name is external or not currently bound.
+    /// </summary>
+    public bool ReplaceVariable(QName name, object? value)
+    {
+        foreach (var scope in _scopes)
+        {
+            if (scope.VariablesOrNull is { } variables && variables.ContainsKey(name))
+            {
+                variables[name] = value;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /// <summary>
     /// Gets a bound variable value.
     /// </summary>
     public object? GetVariable(QName name) => StringSlice.Materialize(GetVariableRaw(name));
