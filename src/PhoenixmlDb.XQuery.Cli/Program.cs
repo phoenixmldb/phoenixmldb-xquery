@@ -48,7 +48,7 @@ var options = CliOptions.Parse(args);
 if (options.ShowVersion)
 {
     var version = System.Reflection.Assembly.GetEntryAssembly()?.GetName().Version?.ToString(3) ?? "0.0.0";
-    Console.WriteLine($"xquery {version} (PhoenixmlDb XQuery/XPath 4.0)");
+    Console.WriteLine($"xquery4 {version} (PhoenixmlDb XQuery/XPath 4.0)");
 
     // Report the BUNDLED engines too. This tool provides fn:transform by embedding
     // PhoenixmlDb.Xslt, and that reference sat at 1.6.6 while the tool itself read 1.6.9 — so
@@ -564,9 +564,9 @@ static void DumpPlan(PhysicalOperator op, TextWriter writer, int indent)
 static void PrintUsage()
 {
     Console.Error.WriteLine("""
-        Usage: xquery [options] <expression> [sources...]
-               xquery [options] -f <query-file> [sources...]
-               command | xquery [options] <expression>
+        Usage: xquery4 [options] <expression> [sources...]
+               xquery4 [options] -f <query-file> [sources...]
+               command | xquery4 [options] <expression>
 
         Execute XQuery expressions against XML and JSON files, directories, or URLs.
 
@@ -625,18 +625,18 @@ static void PrintUsage()
         on-error=fail|warning|ignore and content-type=<media type>.
 
         Examples:
-          xquery '//title' books.xml
-          xquery 'count(//item)' catalog.xml
-          xquery -f transform.xq input.xml
-          xquery 'collection()//product' ./data/
-          xquery '?items?*?name' order.json
-          xquery 'count(collection())' ./orders/
-          xquery 'for $o in collection("orders?select=*.json") return $o?id'
-          echo '{"a":[1,2,3]}' | xquery 'sum(?a?*)'
-          xquery --plan 'for $x in 1 to 10 return $x * $x'
-          xquery --timing '//item' large-catalog.xml
-          xquery --dry-run -f complex-query.xq
-          curl http://example.com/data.xml | xquery '//item/@name'
+          xquery4 '//title' books.xml
+          xquery4 'count(//item)' catalog.xml
+          xquery4 -f transform.xq input.xml
+          xquery4 'collection()//product' ./data/
+          xquery4 '?items?*?name' order.json
+          xquery4 'count(collection())' ./orders/
+          xquery4 'for $o in collection("orders?select=*.json") return $o?id'
+          echo '{"a":[1,2,3]}' | xquery4 'sum(?a?*)'
+          xquery4 --plan 'for $x in 1 to 10 return $x * $x'
+          xquery4 --timing '//item' large-catalog.xml
+          xquery4 --dry-run -f complex-query.xq
+          curl http://example.com/data.xml | xquery4 '//item/@name'
         """);
 }
 

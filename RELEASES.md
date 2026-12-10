@@ -1,5 +1,14 @@
 # Release History
 
+## Unreleased (command-line tool)
+
+### Breaking
+
+- **The `xquery4` package's command is `xquery4`** (was `xquery`), so the package name and the
+  command now match. After `dotnet tool update -g xquery4`, run `xquery4` where you ran `xquery`;
+  scripts that call `xquery` need the new name. The options, output and exit codes are unchanged.
+  `--version` and `--help` name the command `xquery4`.
+
 ## 3.3.0 — 2026-12-09
 
 XQuery Update 3.0; nodes from other stores are read in the store that holds them; built-in

@@ -12,43 +12,43 @@ dotnet tool install -g xquery4
 
 ```bash
 # Query an XML file
-xquery '//book/title' library.xml
+xquery4 '//book/title' library.xml
 
 # Count elements
-xquery 'count(//item)' catalog.xml
+xquery4 'count(//item)' catalog.xml
 
 # Read from a query file
-xquery -f transform.xq input.xml
+xquery4 -f transform.xq input.xml
 
 # Query a directory of XML files
-xquery 'collection()//product[price > 50]' ./data/
+xquery4 'collection()//product[price > 50]' ./data/
 
 # JSON output
-xquery -o json 'map { "count": count(//item) }' data.xml
+xquery4 -o json 'map { "count": count(//item) }' data.xml
 
 # Query a JSON file: it is the context item, as a map or array
-xquery '?items?*?name' order.json
+xquery4 '?items?*?name' order.json
 
 # A directory's JSON files are in collection(), after its XML documents
-xquery 'count(collection())' ./orders/
+xquery4 'count(collection())' ./orders/
 
 # Read a directory from the query, with Saxon's parameters
-xquery 'for $o in collection("orders?select=*.json;recurse=yes") return $o?id'
+xquery4 'for $o in collection("orders?select=*.json;recurse=yes") return $o?id'
 
 # JSON on stdin
-echo '{"a": [1, 2, 3]}' | xquery 'sum(?a?*)'
+echo '{"a": [1, 2, 3]}' | xquery4 'sum(?a?*)'
 
 # Read from stdin
-cat data.xml | xquery '//item/@name'
+cat data.xml | xquery4 '//item/@name'
 
 # Show execution plan
-xquery --plan 'for $x in 1 to 10 return $x * $x'
+xquery4 --plan 'for $x in 1 to 10 return $x * $x'
 
 # Show timing breakdown
-xquery --timing '//item' large-catalog.xml
+xquery4 --timing '//item' large-catalog.xml
 
 # Validate the input against the schemas the query imports (typed nodes)
-xquery --validation strict -f query.xq data.xml
+xquery4 --validation strict -f query.xq data.xml
 ```
 
 ## Features
