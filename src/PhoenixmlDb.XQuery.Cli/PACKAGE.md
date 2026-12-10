@@ -8,6 +8,16 @@ Command-line XQuery 3.1/4.0 processor for .NET. Query XML and JSON documents fro
 dotnet tool install -g xquery4
 ```
 
+> **Package `xquery4`, command `xquery`.** You install the package by the name `xquery4`
+> and the command it installs is
+> `xquery`. Install, update and uninstall with `xquery4`; run queries with `xquery`.
+>
+> ```bash
+> dotnet tool install -g xquery4    # the package
+> xquery '1 + 1'                    # the command
+> dotnet tool update -g xquery4     # later updates use the package name too
+> ```
+
 ## Usage
 
 ```bash

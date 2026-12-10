@@ -71,6 +71,16 @@ dotnet add package PhoenixmlDb.XQuery
 
 The `xquery4` package is a .NET global tool. It installs the `xquery` command:
 
+> **Package `xquery4`, command `xquery`.** You install the package by the name `xquery4`
+> (on nuget.org, the name `xquery` belongs to someone else), and the command it installs is
+> `xquery`. Install, update and uninstall with `xquery4`; run queries with `xquery`.
+>
+> ```bash
+> dotnet tool install -g xquery4    # the package
+> xquery '1 + 1'                    # the command
+> dotnet tool update -g xquery4     # later updates use the package name too
+> ```
+
 ```bash
 dotnet tool install -g xquery4
 ```
