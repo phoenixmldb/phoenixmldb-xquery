@@ -69,7 +69,17 @@ dotnet add package PhoenixmlDb.XQuery
 
 ### Command-Line Tool
 
-A standalone `xquery4` CLI tool is also available as a .NET global tool:
+The `xquery4` package is a .NET global tool. It installs the `xquery` command:
+
+> **Package `xquery4`, command `xquery`.** You install the package by the name `xquery4`
+> (on nuget.org, the name `xquery` belongs to someone else), and the command it installs is
+> `xquery`. Install, update and uninstall with `xquery4`; run queries with `xquery`.
+>
+> ```bash
+> dotnet tool install -g xquery4    # the package
+> xquery '1 + 1'                    # the command
+> dotnet tool update -g xquery4     # later updates use the package name too
+> ```
 
 ```bash
 dotnet tool install -g xquery4
@@ -77,19 +87,19 @@ dotnet tool install -g xquery4
 
 ```bash
 # Evaluate an expression
-xquery4 '1 + 1'
+xquery '1 + 1'
 
 # Query an XML file
-xquery4 '//title' books.xml
+xquery '//title' books.xml
 
 # Run a query file with timing
-xquery4 --timing -f transform.xq input.xml
+xquery --timing -f transform.xq input.xml
 
 # Pipe XML from stdin
-curl http://example.com/data.xml | xquery4 '//item/@name'
+curl http://example.com/data.xml | xquery '//item/@name'
 ```
 
-Run `xquery4 --help` for the full list of options.
+Run `xquery --help` for the full list of options.
 
 ## Quick Start
 
