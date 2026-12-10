@@ -1,5 +1,12 @@
 # Release History
 
+## Unreleased (command-line tool)
+
+- `xquery --help` opens with the tool's name and maker: "xquery - XQuery 4.0 processor by
+  Endpoint Systems", then "Part of PhoeniXML - https://phoenixml.net".
+- The README's examples run `xquery`, the command the `xquery4` package installs (they said
+  `xquery4`).
+
 ## 3.3.0 — 2026-12-09
 
 XQuery Update 3.0; nodes from other stores are read in the store that holds them; built-in

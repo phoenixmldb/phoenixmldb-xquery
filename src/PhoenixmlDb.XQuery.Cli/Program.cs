@@ -564,6 +564,9 @@ static void DumpPlan(PhysicalOperator op, TextWriter writer, int indent)
 static void PrintUsage()
 {
     Console.Error.WriteLine("""
+        xquery - XQuery 4.0 processor by Endpoint Systems
+        Part of PhoeniXML - https://phoenixml.net
+
         Usage: xquery [options] <expression> [sources...]
                xquery [options] -f <query-file> [sources...]
                command | xquery [options] <expression>
