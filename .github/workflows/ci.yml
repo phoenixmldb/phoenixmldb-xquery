@@ -25,8 +25,15 @@ env:
   DOTNET_NOLOGO: true
 
 jobs:
+  # Linux runner choice. A pull request from a fork always runs on a GitHub-hosted runner
+  # (ubuntu-latest). All other events (push, tag, schedule, manual run, a call from another
+  # workflow, and a pull request from a branch in this repository) use the runner labels in the
+  # repository variable LINUX_RUNS_ON, as a JSON array. When LINUX_RUNS_ON is not set, every
+  # event uses ubuntu-latest. The form `fork-pr && 'ubuntu-latest' || fromJSON(...)` is safe:
+  # `a && b || c` gives c only when b is false, and 'ubuntu-latest' is a non-empty string, so it
+  # is true. Windows and macOS jobs stay on GitHub-hosted runners.
   build:
-    runs-on: ${{ github.event_name == 'pull_request' && 'ubuntu-latest' || fromJSON(vars.LINUX_RUNS_ON || '"ubuntu-latest"') }}
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-latest' || fromJSON(vars.LINUX_RUNS_ON || '"ubuntu-latest"') }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -78,24 +85,24 @@ jobs:
 
       - name: Restore
         run: |
-          dotnet restore src/PhoenixmlDb.XQuery
-          dotnet restore src/PhoenixmlDb.XQuery.Cli
+          dotnet restore src/PhoenixmlDb.XQuery -p:EnableAppHostPackDownload=true
+          dotnet restore src/PhoenixmlDb.XQuery.Cli -p:EnableAppHostPackDownload=true
 
       - name: Build
         env:
           BUILD_VERSION: ${{ steps.version.outputs.version }}
         run: |
-          dotnet build src/PhoenixmlDb.XQuery -c Release --no-restore -p:Version="$BUILD_VERSION"
-          dotnet build src/PhoenixmlDb.XQuery.Cli -c Release --no-restore -p:Version="$BUILD_VERSION"
+          dotnet build src/PhoenixmlDb.XQuery -c Release --no-restore -p:Version="$BUILD_VERSION" -p:EnableAppHostPackDownload=true
+          dotnet build src/PhoenixmlDb.XQuery.Cli -c Release --no-restore -p:Version="$BUILD_VERSION" -p:EnableAppHostPackDownload=true
 
       - name: Test
         run: |
-          dotnet test tests/PhoenixmlDb.XQuery.Tests -c Release
-          dotnet test tests/PhoenixmlDb.XQuery.LanguageServer.Tests -c Release
+          dotnet test tests/PhoenixmlDb.XQuery.Tests -c Release -p:EnableAppHostPackDownload=true
+          dotnet test tests/PhoenixmlDb.XQuery.LanguageServer.Tests -c Release -p:EnableAppHostPackDownload=true
           # The CLI carries its own ResultSerializer, separate from the engine's. It shipped an
           # inverted array/sequence case precisely because nothing here ran against it — this
           # list is explicit, so a new test project is invisible to CI until it is added.
-          dotnet test tests/PhoenixmlDb.XQuery.Cli.Tests -c Release
+          dotnet test tests/PhoenixmlDb.XQuery.Cli.Tests -c Release -p:EnableAppHostPackDownload=true
 
       - name: Extract release notes for this version
         id: notes
@@ -156,7 +163,7 @@ jobs:
   # projects build net8.0;net10.0 alone (Directory.Build.props adds net11.0 only on SDK 11). It proves
   # those builds need nothing from SDK 11, and that a host still on SDK 10 can build.
   build-sdk10:
-    runs-on: ${{ github.event_name == 'pull_request' && 'ubuntu-latest' || fromJSON(vars.LINUX_RUNS_ON || '"ubuntu-latest"') }}
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-latest' || fromJSON(vars.LINUX_RUNS_ON || '"ubuntu-latest"') }}
     steps:
       - uses: actions/checkout@v4
 
@@ -185,14 +192,14 @@ jobs:
 
       - name: Build
         run: |
-          dotnet build src/PhoenixmlDb.XQuery -c Release
-          dotnet build src/PhoenixmlDb.XQuery.Cli -c Release
+          dotnet build src/PhoenixmlDb.XQuery -c Release -p:EnableAppHostPackDownload=true
+          dotnet build src/PhoenixmlDb.XQuery.Cli -c Release -p:EnableAppHostPackDownload=true
 
       - name: Test
         run: |
-          dotnet test tests/PhoenixmlDb.XQuery.Tests -c Release
-          dotnet test tests/PhoenixmlDb.XQuery.LanguageServer.Tests -c Release
-          dotnet test tests/PhoenixmlDb.XQuery.Cli.Tests -c Release
+          dotnet test tests/PhoenixmlDb.XQuery.Tests -c Release -p:EnableAppHostPackDownload=true
+          dotnet test tests/PhoenixmlDb.XQuery.LanguageServer.Tests -c Release -p:EnableAppHostPackDownload=true
+          dotnet test tests/PhoenixmlDb.XQuery.Cli.Tests -c Release -p:EnableAppHostPackDownload=true
 
   # Windows: the same job as phoenixmldb-xslt's test-windows (xslt#196). We ship the xquery CLI
   # to Windows users, and until this job existed no CI ran there. Its first run in the xslt repo
@@ -261,7 +268,7 @@ jobs:
   # pull request: no case that passes in scripts/fulltext-baseline.tsv may stop passing.
   fulltext-conformance:
     if: ${{ !startsWith(github.ref, 'refs/tags/') }}
-    runs-on: ${{ github.event_name == 'pull_request' && 'ubuntu-latest' || fromJSON(vars.LINUX_RUNS_ON || '"ubuntu-latest"') }}
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-latest' || fromJSON(vars.LINUX_RUNS_ON || '"ubuntu-latest"') }}
     env:
       DOTNET_SYSTEM_GLOBALIZATION_INVARIANT: 0
     steps:
@@ -318,7 +325,7 @@ jobs:
 
   xquts-conformance:
     if: ${{ !startsWith(github.ref, 'refs/tags/') }}
-    runs-on: ${{ github.event_name == 'pull_request' && 'ubuntu-latest' || fromJSON(vars.LINUX_RUNS_ON || '"ubuntu-latest"') }}
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-latest' || fromJSON(vars.LINUX_RUNS_ON || '"ubuntu-latest"') }}
     env:
       DOTNET_SYSTEM_GLOBALIZATION_INVARIANT: 0
     steps:
@@ -376,7 +383,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [linux, windows]
-    runs-on: ${{ matrix.os == 'windows' && (github.event_name == 'pull_request' && 'windows-latest' || fromJSON(vars.WINDOWS_RUNS_ON || '"windows-latest"')) || (github.event_name == 'pull_request' && 'ubuntu-latest' || fromJSON(vars.LINUX_RUNS_ON || '"ubuntu-latest"')) }}
+    runs-on: ${{ matrix.os == 'windows' && (github.event_name == 'pull_request' && 'windows-latest' || fromJSON(vars.WINDOWS_RUNS_ON || '"windows-latest"')) || ((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-latest' || fromJSON(vars.LINUX_RUNS_ON || '"ubuntu-latest"')) }}
     steps:
       - uses: actions/checkout@v7
 
@@ -395,14 +402,14 @@ jobs:
       - name: Xslt unit suite against this XQuery
         shell: bash
         working-directory: ../phoenixmldb-xslt
-        run: dotnet test tests/PhoenixmlDb.Xslt.Tests -c Release
+        run: dotnet test tests/PhoenixmlDb.Xslt.Tests -c Release -p:EnableAppHostPackDownload=true
 
       # The W3C harness is built too (no corpus is run): a change to the XQuery API broke its
       # build once (CA2016 after #371), and the unit suite above does not compile it.
       - name: Xslt conformance harness builds against this XQuery
         shell: bash
         working-directory: ../phoenixmldb-xslt
-        run: dotnet build tests/PhoenixmlDb.Conformance.Tests -c Release
+        run: dotnet build tests/PhoenixmlDb.Conformance.Tests -c Release -p:EnableAppHostPackDownload=true
 
   publish:
     # `build` runs the test suites as one of its steps, so this DOES gate a release on tests —
@@ -412,7 +419,7 @@ jobs:
     # breaking the workflow file. Two repos, two shapes.
     needs: [build, test-windows, build-sdk10]
     if: startsWith(github.ref, 'refs/tags/')
-    runs-on: ${{ github.event_name == 'pull_request' && 'ubuntu-latest' || fromJSON(vars.LINUX_RUNS_ON || '"ubuntu-latest"') }}
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-latest' || fromJSON(vars.LINUX_RUNS_ON || '"ubuntu-latest"') }}
     permissions:
       contents: read
       id-token: write

@@ -37,6 +37,7 @@ mkdir -p "$OUT"
 rm -f "$CASES"
 
 if ! dotnet test "$PROJ/PhoenixmlDb.XQuery.Conformance.Tests.csproj" -c "$CONFIG" -f net10.0 \
+      -p:EnableAppHostPackDownload=true \
       --filter "FullyQualifiedName~XqfttsConformanceTests" > "$OUT/xqftts.log" 2>&1; then
   tail -30 "$OUT/xqftts.log" >&2
   echo "error: the XQFTTS run did not complete" >&2
