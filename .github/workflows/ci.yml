@@ -268,10 +268,7 @@ jobs:
   # pull request: no case that passes in scripts/fulltext-baseline.tsv may stop passing.
   fulltext-conformance:
     if: ${{ !startsWith(github.ref, 'refs/tags/') }}
-    # Every pull request stays on a GitHub-hosted runner. On a cache miss (for example, a pull
-    # request that changes the fetch script) this job downloads the suite from dev.w3.org, and
-    # our self-hosted runners cannot reach that host.
-    runs-on: ${{ github.event_name == 'pull_request' && 'ubuntu-latest' || fromJSON(vars.LINUX_RUNS_ON || '"ubuntu-latest"') }}
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-latest' || fromJSON(vars.LINUX_RUNS_ON || '"ubuntu-latest"') }}
     env:
       DOTNET_SYSTEM_GLOBALIZATION_INVARIANT: 0
     steps:
@@ -328,10 +325,7 @@ jobs:
 
   xquts-conformance:
     if: ${{ !startsWith(github.ref, 'refs/tags/') }}
-    # Every pull request stays on a GitHub-hosted runner. On a cache miss (for example, a pull
-    # request that changes the fetch script) this job downloads the suite from dev.w3.org, and
-    # our self-hosted runners cannot reach that host.
-    runs-on: ${{ github.event_name == 'pull_request' && 'ubuntu-latest' || fromJSON(vars.LINUX_RUNS_ON || '"ubuntu-latest"') }}
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-latest' || fromJSON(vars.LINUX_RUNS_ON || '"ubuntu-latest"') }}
     env:
       DOTNET_SYSTEM_GLOBALIZATION_INVARIANT: 0
     steps:
