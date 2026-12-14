@@ -17,7 +17,7 @@ namespace PhoenixmlDb.XQuery.Tests.Functions;
 /// Without a resolver, about 89 atomization sites read the element's cached string value and saw
 /// <c>''</c>: comparisons, arithmetic, casts, switch, rounding, map keys. Three sweeps threaded the
 /// node provider through some of them (#160, #163, the aggregates). The resolver is the complete
-/// fix and Core's supported hook (phoenixmldb-core#4); the storage side is endpointsystems/phoenixml#49.
+/// fix and Core's supported hook (phoenixmldb-core#4); a database host's node store supplies the resolver for its own nodes.
 /// These tests pin the XQuery half: given a resolver, nothing may still read <c>''</c>.
 /// </remarks>
 public sealed class ResolverBackedAtomizationTests

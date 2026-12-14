@@ -329,6 +329,11 @@ public sealed class AxisNavigationOperator : PhysicalOperator
         };
         // The namespace node is in its element's tree, so its parent id resolves in the element's
         // store (one tree never mixes stores; xslt BUGS.md #124). It is not registered there.
+        // It has its element's ordinal, so it is marked as its element is: a store that marks the
+        // nodes whose order it gives (XdmDocumentStore's keyed documents) is then asked for
+        // it too, and an unmarked node with that ordinal cannot make a cycle.
+        if (elem.AsksStoreForOrder)
+            node.AskStoreForOrder();
         if (elem.Store is { } store)
             node.AttachStore(store);
         return node;

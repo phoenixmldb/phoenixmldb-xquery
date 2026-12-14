@@ -307,6 +307,61 @@ public sealed partial class XdmDocumentStore : INodeBuilder, IDocumentResolver, 
     /// </param>
     /// <returns>The parsed XDM document node.</returns>
     public XdmDocument LoadFromString(string xml, string? documentUri = null)
+        => LoadFromStringWithKey(xml, documentUri, documentOrderKey: null);
+
+    /// <summary>
+    /// Loads an XML document from a string, as <see cref="LoadFromString(string, string?)"/> does,
+    /// and gives it a document order key: the nodes of the documents this store loaded with
+    /// a key are in the order of their keys, and not in the order they were loaded.
+    /// </summary>
+    /// <param name="xml">The XML content to parse.</param>
+    /// <param name="documentUri">
+    /// Optional URI that identifies this document. When set, the document can be retrieved
+    /// via <c>fn:doc()</c> using this URI.
+    /// </param>
+    /// <param name="documentOrderKey">
+    /// The document's place among the documents loaded with a key: keys are compared as unsigned
+    /// bytes, byte by byte, and a key that is the start of another comes first. An empty key is a
+    /// key. The store keeps a copy; the span is not kept. Two loads with equal keys are in the
+    /// order they were loaded, each document in one block.
+    /// </param>
+    /// <returns>The parsed XDM document node.</returns>
+    /// <remarks>
+    /// <para>
+    /// For a host whose documents have an order of their own, such as a database that orders its
+    /// stored documents by name, and that loads them into a store in the order a query asks for
+    /// them.
+    /// </para>
+    /// <para>
+    /// All the documents of this store that were loaded with a key share one tree ordinal, which no
+    /// other store or tree has: compared with any other node, a node of such a document is ordered
+    /// by the tree ordinals, as the nodes of a document loaded without a key are. This store gives
+    /// the order of the nodes with that ordinal (<see cref="IXdmDocumentOrder"/>): by key, then
+    /// by the order of the loads, then by the order within the document. A store that is never
+    /// given a key orders, numbers and names its nodes as before (it is never asked for an order).
+    /// </para>
+    /// <para>
+    /// The ordinal of a node is part of its identity (<c>fn:generate-id</c>), so the ids that
+    /// <c>fn:generate-id</c> gives the nodes of a document loaded with a key differ from those of
+    /// the same document loaded without one.
+    /// </para>
+    /// <para>
+    /// A node that an update (an insert, new attributes or new text) puts into a document
+    /// loaded with a key is given that document's tree ordinal: the update changes the
+    /// <see cref="XdmNode.TreeOrdinal"/> of the node objects it adds, so a host that holds one of
+    /// those objects sees its ordinal change.
+    /// </para>
+    /// <para>
+    /// A validated copy of a node of such a document (<c>validate { ... }</c>) never has the keyed
+    /// tree ordinal: validation parses the node again and the copy is a new tree, ordered as a
+    /// constructed tree is.
+    /// </para>
+    /// </remarks>
+    public XdmDocument LoadFromString(string xml, string? documentUri, ReadOnlySpan<byte> documentOrderKey)
+        => LoadFromStringWithKey(xml, documentUri, documentOrderKey.ToArray());
+
+    // A load with no key (null) is the load of 3.3.0.
+    private XdmDocument LoadFromStringWithKey(string xml, string? documentUri, byte[]? documentOrderKey)
     {
         var docId = new DocumentId(_nextDocumentId++);
         var startNodeId = new NodeId(_nextNodeIdBase);
@@ -317,7 +372,10 @@ public sealed partial class XdmDocumentStore : INodeBuilder, IDocumentResolver, 
 
         _nextNodeIdBase += result.NodeCount + 1;
 
-        RegisterParsedNodes(result.Nodes);
+        if (documentOrderKey is null)
+            RegisterParsedNodes(result.Nodes);
+        else
+            RegisterKeyedNodes(result.Nodes, docId, documentOrderKey);
 
         if (documentUri != null)
         {

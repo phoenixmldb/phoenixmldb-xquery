@@ -1,5 +1,55 @@
 # Release History
 
+## 3.4.0 — 2026-12-14
+
+Document order between stored documents, and a public way to read and to declare an
+updating function. Requires PhoenixmlDb.Core 2.9.0. PhoenixmlDb.Xslt 3.3.0 keeps
+working with XQuery 3.4.0: `XQueryFunction.IsUpdating` keeps the 3.3.0 contract.
+
+### Added
+
+- **`XdmDocumentStore.LoadFromString(string xml, string? documentUri, ReadOnlySpan<byte> documentOrderKey)`**:
+  the documents a store loads with a key are in the order of their keys (unsigned bytes,
+  a shorter prefix first), on every query path (paths, `|`, `intersect`, `except`, `<<`, `>>`,
+  the namespace axis), and not in the order they were loaded. Two loads with one key are in load
+  order. All keyed documents of a store share one tree ordinal that no other store or tree has,
+  and the store gives their order (`IXdmDocumentOrder`). Nodes that an update puts into a keyed
+  document take its ordinal and are ordered within it after the nodes that were there.
+- **`XdmTreeOrdinals.NextHostOrdinal()`**: a tree ordinal for a host's own node store that
+  no other store or tree of the process is given (never 0, high bit clear).
+- **`XQueryFunction.IsUpdatingFunction`** (public, not virtual): whether a function is an updating
+  function: `fn:put`, a function declared `%updating`, a host's function that says it is one, or a
+  function item made from one of them (a named reference, a partial application, a coercion).
+- **`XQueryFunction.IsUpdatingCore`** (`protected virtual`, `false` by default): a host's function
+  that overrides it to return `true` is an updating function. When it is called it adds its
+  updates to the query's pending update list (`QueryExecutionContext.PendingUpdates`); a dynamic
+  call of it is XUDY0038 unless it is made with `invoke updating`.
+
+### Changed
+
+- A store that is never given a document order key orders, numbers and names its nodes as 3.3.0
+  did. The `fn:generate-id` of a node of a keyed document differs from that of the same document
+  loaded without a key (the tree ordinal is part of it).
+
+### Fixed
+
+- **`fn:id` and `fn:element-with-id` find an element by an attribute named `xml:id` even when the
+  attribute's `IsId` is false**, as a host store can return it (xml:id is always an ID). As for a
+  constructed attribute, an `xml:id` is an ID only when its value is an NCName.
+- **A compiled plan no longer keeps the function library of its last run alive.** A function call
+  kept the library it resolved its function in, so a plan that a host keeps for later runs (an
+  XSLT stylesheet's compiled expressions) kept its last run, and everything registered for it, in
+  memory. The call site now holds the library and functions from it weakly.
+
+### Known issues
+
+- Within one document, a node that an update inserts is ordered after the nodes the document
+  already had, not at its place in the tree, by `<<`, `>>`, `|`, `intersect` and `except` (a path
+  step and the child axis give the tree order). A document loaded without a key did the same in
+  3.3.0. Across documents, an inserted node of a document loaded with a key is ordered with its
+  document; one of a document loaded without a key is ordered after every loaded document, as in
+  3.3.0.
+
 ## Unreleased (command-line tool)
 
 - `xquery --help` opens with the tool's name and maker: "xquery - XQuery 4.0 processor by

@@ -156,7 +156,7 @@ public class UpdateApplicationTests
         var readOnly = new ReadOnlyStore();
         var engine = new QueryEngine(nodeProvider: readOnly);
 
-        // The double constructs no nodes (db-engine's provider does), so the change constructs none.
+        // The double constructs no nodes (a database's provider does), so the change constructs none.
         var result = await RunAsync(engine,
             "copy $c := . modify delete node $c/r return count($c/r) || ' ' || count(./r)", readOnly.Document);
 

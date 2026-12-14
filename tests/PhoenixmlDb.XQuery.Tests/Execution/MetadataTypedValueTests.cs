@@ -7,7 +7,7 @@ using Xunit;
 namespace PhoenixmlDb.XQuery.Tests.Execution;
 
 /// <summary>
-/// phoenixml#132. IMetadataProvider returns every value of a key, each at its stored type, in stored order, and
+/// IMetadataProvider returns every value of a key, each at its stored type, in stored order, and
 /// phx:metadata returns them as item()*: a set gives all its values, an xs:integer stays an xs:integer, and the map
 /// form's values are sequences too. The key may be the Clark form {uri}local or an xs:QName, and the arguments follow
 /// the function conversion rules: a $node that is not a node is XPTY0004, and a node given as $key is atomized.
