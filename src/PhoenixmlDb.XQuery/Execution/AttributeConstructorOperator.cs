@@ -76,7 +76,7 @@ public sealed class AttributeConstructorOperator : PhysicalOperator
     /// NCName must start with a letter or underscore, followed by letters, digits,
     /// hyphens, underscores, or periods. No colons allowed.
     /// </summary>
-    private static bool IsValidNCName(string value)
+    internal static bool IsValidNCName(string value)
     {
         if (string.IsNullOrEmpty(value))
             return false;

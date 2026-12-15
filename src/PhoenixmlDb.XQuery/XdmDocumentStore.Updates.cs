@@ -62,6 +62,7 @@ public sealed partial class XdmDocumentStore : IUpdatableNodeStore, IAttributeUp
         if (OwnChildren(parent) is not { } list)
             return;
         list.Insert(Math.Clamp(position, 0, list.Count), child);
+        AddToKeyedTree(parent, child);
         ChildrenChanged(parent);
     }
 
@@ -70,6 +71,7 @@ public sealed partial class XdmDocumentStore : IUpdatableNodeStore, IAttributeUp
         if (OwnChildren(parent) is not { } list)
             return;
         list.Add(child);
+        AddToKeyedTree(parent, child);
         ChildrenChanged(parent);
     }
 
@@ -105,6 +107,7 @@ public sealed partial class XdmDocumentStore : IUpdatableNodeStore, IAttributeUp
                     text.Parent = node;
                     RegisterNode(text);
                     children.Add(text.Id);
+                    AddToKeyedTree(node, text.Id);
                 }
                 ChildrenChanged(node);
                 break;
@@ -150,6 +153,7 @@ public sealed partial class XdmDocumentStore : IUpdatableNodeStore, IAttributeUp
             var own = Own(attribute);
             own.Parent = element;
             list.Add(own.Id);
+            AddToKeyedTree(element, own.Id);
         }
     }
 
@@ -166,6 +170,7 @@ public sealed partial class XdmDocumentStore : IUpdatableNodeStore, IAttributeUp
             var own = Own(attribute);
             own.Parent = element;
             list.Insert(at++, own.Id);
+            AddToKeyedTree(element, own.Id);
         }
         return true;
     }

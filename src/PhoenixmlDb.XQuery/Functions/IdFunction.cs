@@ -143,6 +143,14 @@ public sealed class IdFunction : XQueryFunction
         }
     }
 
+    /// <summary>
+    /// An attribute named xml:id (in the XML namespace) whose value is an NCName: an xml:id whose
+    /// value is not one is not an ID (QT3 fn-id-25), as the attribute constructor decides.
+    /// </summary>
+    private static bool IsXmlId(XdmAttribute attr) =>
+        attr.LocalName == "id" && (attr.Namespace == NamespaceId.Xml || attr.Prefix == "xml")
+        && AttributeConstructorOperator.IsValidNCName(attr.Value);
+
     private static void WalkForIds(XdmNode node, HashSet<string> ids, List<object?> results,
         INodeStore store, bool returnParent)
     {
@@ -150,10 +158,11 @@ public sealed class IdFunction : XQueryFunction
         {
             bool added = false;
 
-            // Match on xs:ID-typed attribute
+            // Match on an ID attribute: xs:ID-typed, or named xml:id, which is an ID whatever
+            // the IsId flag says (xml:id 1.0). A host store can return xml:id with IsId false.
             foreach (var attr in store.GetAttributes(elem))
             {
-                if (attr.IsId && ids.Contains(attr.Value))
+                if ((attr.IsId || IsXmlId(attr)) && ids.Contains(attr.Value))
                 {
                     results.Add(elem);
                     added = true;

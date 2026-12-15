@@ -30,7 +30,7 @@ namespace PhoenixmlDb.XQuery.Functions;
 /// </list>
 /// <para>So a provider never receives a prefix. The arguments follow the function conversion rules: a node given as
 /// <c>$key</c> is atomized; a <c>$node</c> that is not a node, or a <c>$key</c> that is neither a string nor a QName,
-/// is XPTY0004 (phoenixml#132; they gave the empty sequence and the node object's text).</para>
+/// is XPTY0004 (before 3.3.0 they gave the empty sequence and the node object's text).</para>
 /// </remarks>
 public sealed class MetadataGetFunction : XQueryFunction
 {

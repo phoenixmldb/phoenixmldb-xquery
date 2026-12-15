@@ -60,7 +60,7 @@ public abstract class XQueryFunction
     /// reference, a partial application, a coercion). A dynamic call of one is XUDY0038 (§7.11);
     /// <c>invoke updating</c> calls it (§5.5).
     /// </summary>
-    internal virtual bool IsUpdating => false;
+    internal virtual bool IsUpdating => IsUpdatingCore;
 
     /// <summary>
     /// Returns the function a function ITEM created from this function should hold: called when a
@@ -76,4 +76,27 @@ public abstract class XQueryFunction
     /// system-property-101d and siblings).
     /// </remarks>
     public virtual XQueryFunction BindCreationContext(ExecutionContext context) => this;
+
+    /// <summary>
+    /// The hook a host's function overrides to be an updating function (XQUF 3.0 §2.3.1). The
+    /// default is <c>false</c>.
+    /// </summary>
+    /// <remarks>
+    /// A host's function that overrides this to return <c>true</c> adds its updates, when it is
+    /// called, to the query's pending update list
+    /// (<see cref="Execution.QueryExecutionContext.PendingUpdates"/>). A dynamic call of it is
+    /// XUDY0038 unless it is made with <c>invoke updating</c> (§7.11, §5.5). The library's own
+    /// updating functions and the function items made from them do not use this hook; read
+    /// <see cref="IsUpdatingFunction"/> to ask any function.
+    /// </remarks>
+    protected virtual bool IsUpdatingCore => false;
+
+    /// <summary>
+    /// Whether this is an updating function (XQUF 3.0 §2.3.1): a function or an inline function
+    /// declared <c>%updating</c>, <c>fn:put</c>, a host's function whose
+    /// <see cref="IsUpdatingCore"/> is <c>true</c>, or a function item made from one of them (a
+    /// named reference, a partial application, a coercion). A dynamic call of one is XUDY0038
+    /// unless it is made with <c>invoke updating</c>.
+    /// </summary>
+    public bool IsUpdatingFunction => IsUpdating;
 }

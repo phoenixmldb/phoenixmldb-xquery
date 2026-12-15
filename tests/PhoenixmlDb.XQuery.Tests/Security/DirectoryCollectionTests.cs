@@ -168,7 +168,7 @@ public sealed class DirectoryCollectionTests : IDisposable
         result.Should().StartWith("error").And.Contain("budget");
     }
 
-    // ── the db-engine conditions ─────────────────────────────────────────────────────────
+    // ── the conditions a database host asks for ─────────────────────────────────────────
 
     [Theory]
     [InlineData("collection")]

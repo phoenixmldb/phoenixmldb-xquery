@@ -20,16 +20,54 @@ public sealed class FunctionCallOperator : PhysicalOperator
     public required IReadOnlyList<PhysicalOperator> ArgumentOperators { get; init; }
 
     /// <summary>
-    /// What this call site resolved, the parameter list its arguments are converted with, and the library
-    /// state it came from. For a function registered under the name and arity of a built-in, the
-    /// parameters are the built-in's (<see cref="FunctionLibrary.BuiltInOf"/>). ItemTypeChecks: the
-    /// parameter types whose item types the call checks (<see cref="CheckArgumentItemTypes"/>), or null
-    /// for none.
+    /// The last resolution, for the library it came from. A plan can outlive the run whose library it
+    /// was resolved in (a host keeps compiled expressions for later runs), and that library, and a
+    /// function registered in it, can hold the whole run. So the library is held weakly, and so is a
+    /// function that came from it (the library holds it strongly while it lives); a function that did
+    /// not (this call's own, or a schema type's constructor, which refer to no run) is held strongly.
+    /// A resolution whose library is gone is never used again: another library is another resolution.
+    /// Parameters: the parameter list the arguments are converted with; for a function registered under
+    /// the name and arity of a built-in, the built-in's (<see cref="FunctionLibrary.BuiltInOf"/>).
+    /// ItemTypeChecks: the parameter types whose item types the call checks
+    /// (<see cref="CheckArgumentItemTypes"/>), or null for none. A call keeps this object, not a copy of
+    /// its fields, across its awaits.
     /// </summary>
-    private sealed record ResolvedCall(FunctionLibrary Library, int LibraryVersion, XQueryFunction? Function, IReadOnlyList<FunctionParameterDef>? Parameters, Ast.XdmSequenceType?[]? ItemTypeChecks);
+    private sealed class CachedCall
+    {
+        private readonly WeakReference<FunctionLibrary> _library;
+        private readonly int _libraryVersion;
+        private readonly WeakReference<XQueryFunction>? _libraryFunction;
+        private readonly XQueryFunction? _ownFunction;
+
+        internal CachedCall(FunctionLibrary library, XQueryFunction? function, bool fromLibrary,
+            IReadOnlyList<FunctionParameterDef>? parameters, Ast.XdmSequenceType?[]? itemTypeChecks)
+        {
+            _library = new WeakReference<FunctionLibrary>(library);
+            _libraryVersion = library.Version;
+            if (fromLibrary && function is not null)
+                _libraryFunction = new WeakReference<XQueryFunction>(function);
+            else
+                _ownFunction = function;
+            Parameters = parameters;
+            ItemTypeChecks = itemTypeChecks;
+        }
+
+        internal IReadOnlyList<FunctionParameterDef>? Parameters { get; }
+
+        internal Ast.XdmSequenceType?[]? ItemTypeChecks { get; }
+
+        /// <summary>The function, when this was resolved in <paramref name="library"/> as it stands.</summary>
+        internal bool TryGet(FunctionLibrary library, out XQueryFunction? function)
+        {
+            function = _ownFunction;
+            if (!_library.TryGetTarget(out var cached) || !ReferenceEquals(cached, library) || _libraryVersion != library.Version)
+                return false;
+            return _libraryFunction is null || _libraryFunction.TryGetTarget(out function);
+        }
+    }
 
     // Replaced as a whole and never mutated, so a plan shared between threads always reads a consistent record.
-    private ResolvedCall? _resolved;
+    private CachedCall? _resolved;
 
     public override async IAsyncEnumerable<object?> ExecuteAsync(QueryExecutionContext context)
     {
@@ -44,8 +82,7 @@ public sealed class FunctionCallOperator : PhysicalOperator
         // The resolution and the function's parameter list are kept until the library changes. Resolving allocated a
         // lookup key on every call, and most built-ins declare Parameters as `=> [...]`, which builds a new list on
         // every read; the XSLT engine evaluates the same call sites hundreds of thousands of times per transformation.
-        var resolved = Resolve(context);
-        var function = resolved.Function;
+        var resolved = Resolve(context, out var function);
 
         if (function == null)
         {
@@ -204,27 +241,35 @@ public sealed class FunctionCallOperator : PhysicalOperator
             : null;
 
     /// <summary>The function this call resolves to in <paramref name="context"/>, or null.</summary>
-    internal XQueryFunction? ResolvedFunction(QueryExecutionContext context) => Resolve(context).Function;
+    internal XQueryFunction? ResolvedFunction(QueryExecutionContext context)
+    {
+        Resolve(context, out var function);
+        return function;
+    }
 
-    private ResolvedCall Resolve(QueryExecutionContext context)
+    /// <summary>
+    /// The resolution for <paramref name="context"/>'s library, and its function. A call keeps the
+    /// returned object across its awaits: one reference, as before the resolution was held weakly.
+    /// </summary>
+    private CachedCall Resolve(QueryExecutionContext context, out XQueryFunction? function)
     {
         var library = context.Functions;
-        var resolved = _resolved;
-        if (resolved is null || !ReferenceEquals(resolved.Library, library) || resolved.LibraryVersion != library.Version)
-        {
-            // A simple type of an imported schema has a constructor function of its name. The
-            // static analysis registers them for a query; an expression that never went through
-            // it (an XPath in a stylesheet) finds the constructor here.
-            var resolvedFunction = library.Resolve(FunctionName, ArgumentOperators.Count) ?? Function
-                ?? Functions.SchemaTypeConstructorFunction.TryCreate(FunctionName, ArgumentOperators.Count, context);
-            // A built-in, or a function registered under a built-in's name and arity, takes the built-in's
-            // arguments (the same conversion as a dynamic call of it: BuiltInArguments).
-            var builtIn = BuiltInArguments.For(resolvedFunction, ArgumentOperators.Count);
-            resolved = new ResolvedCall(library, library.Version, resolvedFunction,
-                builtIn?.Parameters ?? resolvedFunction?.Parameters, builtIn?.ItemTypeChecks);
-            _resolved = resolved;
-        }
-        return resolved;
+        if (_resolved is { } cached && cached.TryGet(library, out function))
+            return cached;
+        // A simple type of an imported schema has a constructor function of its name. The
+        // static analysis registers them for a query; an expression that never went through
+        // it (an XPath in a stylesheet) finds the constructor here.
+        var fromLibrary = library.Resolve(FunctionName, ArgumentOperators.Count);
+        var resolvedFunction = fromLibrary ?? Function
+            ?? Functions.SchemaTypeConstructorFunction.TryCreate(FunctionName, ArgumentOperators.Count, context);
+        // A built-in, or a function registered under a built-in's name and arity, takes the built-in's
+        // arguments (the same conversion as a dynamic call of it: BuiltInArguments).
+        var builtIn = BuiltInArguments.For(resolvedFunction, ArgumentOperators.Count);
+        var parameters = builtIn?.Parameters ?? resolvedFunction?.Parameters;
+        var resolution = new CachedCall(library, resolvedFunction, fromLibrary is not null, parameters, builtIn?.ItemTypeChecks);
+        _resolved = resolution;
+        function = resolvedFunction;
+        return resolution;
     }
 
     /// <summary>
@@ -504,7 +549,7 @@ public sealed class FunctionCallOperator : PhysicalOperator
         if (op is not FunctionCallOperator call
             || call.ArgumentOperators.Count is not (2 or 3)
             || call.ArgumentOperators[0] is not RangeOperator source
-            || call.Resolve(context).Function is not (SubsequenceFunction or Subsequence3Function))
+            || call.ResolvedFunction(context) is not (SubsequenceFunction or Subsequence3Function))
             return null;
         if (await PositionAsync(call.ArgumentOperators[1], context).ConfigureAwait(false) is not { } start)
             return null;
@@ -588,8 +633,7 @@ public sealed class FunctionCallOperator : PhysicalOperator
     internal override object? EvaluateSync(QueryExecutionContext context)
     {
         using var _locScope = context.PushLocation(Location);
-        var resolved = Resolve(context);
-        var function = resolved.Function;
+        var resolved = Resolve(context, out var function);
         if (function == null)
         {
             ThrowUnresolved(context);

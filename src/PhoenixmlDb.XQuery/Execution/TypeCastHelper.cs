@@ -1503,7 +1503,7 @@ public static class TypeCastHelper
     /// The content variety of an element's type annotation, or null where it is not known: an
     /// untyped element, or one annotated xs:anyType. A built-in type is a simple type.
     /// </summary>
-    private static ContentVariety? ElementContentVariety(XdmElement element)
+    internal static ContentVariety? ElementContentVariety(XdmElement element)
     {
         var annotation = element.TypeAnnotation;
         if (!HasSchemaTypedValue(annotation) || annotation.LocalName is "anyType")

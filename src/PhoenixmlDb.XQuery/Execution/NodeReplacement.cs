@@ -112,6 +112,11 @@ internal static class NodeReplacement
         to.Parent = from.Parent;
         to.BaseUri = from.BaseUri;
         to.CopySourceBaseUri = from.CopySourceBaseUri;
+        // A store that marks the nodes whose order it gives (XdmDocumentStore's keyed documents)
+        // keeps every such node object marked: the replacement is one, and is marked before
+        // it is attached, as the store marks its own.
+        if (from.AsksStoreForOrder)
+            to.AskStoreForOrder();
         if (from.Store is { } store)
             to.AttachStore(store);
         // The string value of an element or document node is computed when it is loaded or first
