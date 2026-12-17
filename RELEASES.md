@@ -59,6 +59,12 @@ working with XQuery 3.4.0: `XQueryFunction.IsUpdating` keeps the 3.3.0 contract.
 - The README's examples run `xquery`, the command the `xquery4` package installs (they said
   `xquery4`).
 
+Known issues (from PhoenixmlDb.Xslt 3.4.0, already in 3.3.0):
+
+- `fn:transform`: a value in `static-params` is bound as a string, so a static parameter declared
+  with a type other than `xs:string` or `xs:untypedAtomic` gets XTTE0590.
+- `fn:transform`: `xsl:strip-space` in the called stylesheet is not applied to the `source-node`.
+
 ## 3.3.0 — 2026-12-09
 
 XQuery Update 3.0; nodes from other stores are read in the store that holds them; built-in
