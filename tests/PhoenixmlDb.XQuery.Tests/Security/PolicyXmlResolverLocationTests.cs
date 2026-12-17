@@ -10,10 +10,12 @@ namespace PhoenixmlDb.XQuery.Tests.Security;
 /// policy is asked. A name that is found is checked as the URI that is opened. Schema locations keep
 /// their rules.
 /// </summary>
+[Collection(WorkingDirectoryTests.Name)]
 public sealed class PolicyXmlResolverLocationTests : IDisposable
 {
     private readonly string _dir = ResourcePolicy.CanonicalPath(Directory.CreateTempSubdirectory("phx-xml-names").FullName);
-    private static readonly string Cwd = Directory.GetCurrentDirectory();
+    // Read when it is used: the working directory belongs to the process, not to this class.
+    private static string Cwd => Directory.GetCurrentDirectory();
     private readonly Xunit.Abstractions.ITestOutputHelper _output;
 
     public PolicyXmlResolverLocationTests(Xunit.Abstractions.ITestOutputHelper output)
