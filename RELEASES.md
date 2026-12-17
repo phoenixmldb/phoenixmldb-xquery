@@ -50,8 +50,10 @@ working with XQuery 3.4.0: `XQueryFunction.IsUpdating` keeps the 3.3.0 contract.
   document; one of a document loaded without a key is ordered after every loaded document, as in
   3.3.0.
 
-## Unreleased (command-line tool)
+### `xquery` CLI (ships on `cli-v3.4.0`)
 
+- Runs on **PhoenixmlDb.XQuery 3.4.0**, **PhoenixmlDb.Xslt 3.4.0** and **PhoenixmlDb.Core 2.9.0**,
+  so it includes the changes above, and `fn:transform` from a query gets the 3.4.0 XSLT engine.
 - `xquery --help` opens with the tool's name and maker: "xquery - XQuery 4.0 processor by
   Endpoint Systems", then "Part of PhoeniXML - https://phoenixml.net".
 - The README's examples run `xquery`, the command the `xquery4` package installs (they said
