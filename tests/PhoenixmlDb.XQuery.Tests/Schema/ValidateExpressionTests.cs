@@ -13,6 +13,7 @@ namespace PhoenixmlDb.XQuery.Tests.Schema;
 /// proper XML serialization, and relative <c>at</c> hints on <c>import schema</c>
 /// were resolved against the application CWD rather than the query's base URI.
 /// </summary>
+[Collection(WorkingDirectoryTests.Name)]
 public sealed class ValidateExpressionTests : System.IDisposable
 {
     private readonly string _tempDir;
