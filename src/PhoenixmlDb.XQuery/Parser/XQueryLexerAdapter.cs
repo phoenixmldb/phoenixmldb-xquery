@@ -201,17 +201,25 @@ internal sealed class XQueryLexerAdapter : ITokenSource
         // character reference. The lexer accepts any '&' there and this checks it: the predicate
         // that made the lexer refuse it kept every string literal out of the lexer's DFA, so each
         // character was matched by ATN simulation, a third of a stylesheet compile's allocation (#401).
-        if (token.Type == XQueryLexer.StringLiteral && !_lexer.AllowRawAmpersand
-            && RawAmpersand(token.Text) is var at and >= 0)
+        if (token.Type == XQueryLexer.StringLiteral && !_lexer.AllowRawAmpersand)
         {
-            // The position of the '&' itself, as the lexer reported it when it refused the token.
-            var before = token.Text.AsSpan(0, at);
-            var newline = before.LastIndexOf('\n');
-            var line = token.Line + before.Count('\n');
-            var column = newline < 0 ? token.Column + at : at - newline - 1;
-            throw new XQueryParseException([new ParseError(
-                $"XPST0003: A '&' in a string literal must begin an entity or character reference: {token.Text[at..Math.Min(token.Text.Length, at + 12)]}",
-                line, column)]);
+            // CommonToken normally extracts Text from the input stream on every read. Cache this
+            // one materialization on the token so the AST builder and diagnostics reuse it.
+            var text = token.Text;
+            if (token is CommonToken common)
+                common.Text = text;
+            var at = RawAmpersand(text);
+            if (at >= 0)
+            {
+                // The position of the '&' itself, as the lexer reported it when it refused the token.
+                var before = text.AsSpan(0, at);
+                var newline = before.LastIndexOf('\n');
+                var line = token.Line + before.Count('\n');
+                var column = newline < 0 ? token.Column + at : at - newline - 1;
+                throw new XQueryParseException([new ParseError(
+                    $"XPST0003: A '&' in a string literal must begin an entity or character reference: {text[at..Math.Min(text.Length, at + 12)]}",
+                    line, column)]);
+            }
         }
 
         if (token.Channel == TokenConstants.DefaultChannel)

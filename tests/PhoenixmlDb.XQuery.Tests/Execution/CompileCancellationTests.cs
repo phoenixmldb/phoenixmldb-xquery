@@ -17,6 +17,7 @@ public sealed class CompileCancellationTests
 {
     // 50,000 calls: about a second to compile, so a cancellation after 20 ms falls part-way.
     private static readonly string LargeQuery = "(" + string.Join(", ", Enumerable.Repeat("abs(1) + 1", 50_000)) + ")";
+    private static readonly string LargeLiteralQuery = string.Join(",", Enumerable.Repeat("1", 200_000));
 
     [Fact]
     public void A_cancelled_token_stops_the_compile_before_it_starts()
@@ -45,6 +46,16 @@ public sealed class CompileCancellationTests
         stopped.Stop();
         stopped.Elapsed.Should().BeLessThan(whole.Elapsed,
             $"the whole compile took {whole.ElapsedMilliseconds} ms; it was cancelled after 20 ms");
+    }
+
+    [Fact]
+    public void The_literal_sequence_fast_path_honours_cancellation()
+    {
+        using var cancellation = new CancellationTokenSource(TimeSpan.FromMilliseconds(20));
+
+        var act = () => new QueryEngine().Compile(LargeLiteralQuery, null, cancellation.Token);
+
+        act.Should().Throw<OperationCanceledException>();
     }
 
     [Fact]

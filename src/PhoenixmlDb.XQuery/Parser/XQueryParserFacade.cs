@@ -136,6 +136,12 @@ public sealed class XQueryParserFacade
     /// meaning it has without a resolver, which for an unknown prefix is XPST0081.
     /// </param>
     public XQueryExpression Parse(string xquery, Func<string, string?>? typeNamespaceResolver)
+        => ParseCore(xquery, typeNamespaceResolver, diagnosticMode: false);
+
+    private XQueryExpression ParseCore(
+        string xquery,
+        Func<string, string?>? typeNamespaceResolver,
+        bool diagnosticMode)
     {
         ArgumentNullException.ThrowIfNull(xquery);
 
@@ -156,6 +162,22 @@ public sealed class XQueryParserFacade
         lexer.RemoveErrorListeners();
         lexer.AddErrorListener(lexerErrors);
 
+        var builder = new XQueryAstBuilder
+        {
+            AllowNamespaceAxis = AllowNamespaceAxis,
+            AllowRawAmpersand = AllowRawAmpersand || XPath,
+            XPath = XPath,
+            MaxParseDepth = MaxParseDepth,
+            TypeNamespaceResolver = typeNamespaceResolver
+        };
+        builder.SetTokenStream(tokenStream);
+        var literalSequenceCandidate = builder.TryReadLiteralSequence(tokenStream, out var literalTokens);
+        if (lexerErrors.HasErrors)
+            throw new XQueryParseException(lexerErrors.Errors);
+        if (literalSequenceCandidate)
+            return builder.VisitLiteralSequence(literalTokens);
+        tokenStream.Seek(0);
+
         // Bound recursion depth so pathologically nested input fails with a catchable parse error
         // instead of overflowing the native stack and aborting the host. See MaxParseDepth.
         parser.AddParseListener(new DepthGuardListener(MaxParseDepth));
@@ -165,24 +187,34 @@ public sealed class XQueryParserFacade
         // has the parse LL gives it. Full LL prediction on every expression was most of the
         // allocation of a stylesheet compile (#401).
         parser.RemoveErrorListeners();
-        parser.Interpreter.PredictionMode = PredictionMode.SLL;
-        parser.ErrorHandler = new BailErrorStrategy();
         Grammar.XQueryParser.ModuleContext tree;
-        try
+        if (diagnosticMode)
         {
+            parser.AddErrorListener(parserErrors);
+            parser.Interpreter.PredictionMode = PredictionMode.LL;
+            parser.ErrorHandler = new DefaultErrorStrategy();
             tree = parser.module();
         }
-        catch (ParseCanceledException)
+        else
         {
-            tokenStream.Seek(0);
-            parser.Reset();
-            // A fresh depth count: the first stage's ended where it gave up.
-            parser.RemoveParseListeners();
-            parser.AddParseListener(new DepthGuardListener(MaxParseDepth));
-            parser.AddErrorListener(parserErrors);
-            parser.ErrorHandler = new DefaultErrorStrategy();
-            parser.Interpreter.PredictionMode = PredictionMode.LL;
-            tree = parser.module();
+            parser.Interpreter.PredictionMode = PredictionMode.SLL;
+            parser.ErrorHandler = new BailErrorStrategy();
+            try
+            {
+                tree = parser.module();
+            }
+            catch (ParseCanceledException)
+            {
+                tokenStream.Seek(0);
+                parser.Reset();
+                // A fresh depth count: the first stage's ended where it gave up.
+                parser.RemoveParseListeners();
+                parser.AddParseListener(new DepthGuardListener(MaxParseDepth));
+                parser.AddErrorListener(parserErrors);
+                parser.ErrorHandler = new DefaultErrorStrategy();
+                parser.Interpreter.PredictionMode = PredictionMode.LL;
+                tree = parser.module();
+            }
         }
 
         if (lexerErrors.HasErrors)
@@ -195,8 +227,6 @@ public sealed class XQueryParserFacade
 
         ValueExprCheck.Check(tree);
 
-        var builder = new XQueryAstBuilder { AllowNamespaceAxis = AllowNamespaceAxis, AllowRawAmpersand = AllowRawAmpersand || XPath, XPath = XPath, MaxParseDepth = MaxParseDepth, TypeNamespaceResolver = typeNamespaceResolver };
-        builder.SetTokenStream(tokenStream);
         return builder.Visit(tree);
     }
 
@@ -217,7 +247,7 @@ public sealed class XQueryParserFacade
         try
         {
             errors = [];
-            return Parse(xquery);
+            return ParseCore(xquery, null, diagnosticMode: true);
         }
         catch (XQueryParseException ex)
         {

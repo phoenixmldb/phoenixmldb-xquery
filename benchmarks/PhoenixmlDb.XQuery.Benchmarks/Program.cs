@@ -16,5 +16,5 @@ var config = ManualConfig.CreateMinimumViable()
         .WithToolchain(new BenchmarkDotNet.Toolchains.InProcess.Emit.InProcessEmitToolchain(TimeSpan.FromMinutes(30), logOutput: true))
         .WithStrategy(BenchmarkDotNet.Engines.RunStrategy.Monitoring)
         .WithLaunchCount(1).WithWarmupCount(2).WithIterationCount(7));
-BenchmarkSwitcher.FromTypes([typeof(XPathPerNodeBenchmarks)]).Run(args, config);
+BenchmarkSwitcher.FromTypes([typeof(XPathPerNodeBenchmarks), typeof(ParserBenchmarks)]).Run(args, config);
 return 0;
