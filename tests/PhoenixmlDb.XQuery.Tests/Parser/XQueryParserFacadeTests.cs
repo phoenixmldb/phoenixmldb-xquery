@@ -24,6 +24,18 @@ public class XQueryParserFacadeTests
     }
 
     [Fact]
+    public void Parse_LiteralFastPath_PreservesSyntaxErrorPrecedence()
+    {
+        var overflow = new string('9', 100) + ".0";
+
+        var result = _parser.TryParse(overflow + " +", out var errors);
+
+        result.Should().BeNull();
+        errors.Should().NotBeEmpty();
+        errors.Should().OnlyContain(error => !error.Message.Contains("FOAR0002", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public void Parse_DecimalLiteral()
     {
         var result = _parser.Parse("3.14");

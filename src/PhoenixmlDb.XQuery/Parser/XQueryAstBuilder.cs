@@ -154,6 +154,112 @@ internal sealed class XQueryAstBuilder : XQueryParserBaseVisitor<XQueryExpressio
     internal void SetTokenStream(CommonTokenStream tokenStream) => _tokenStream = tokenStream;
 
     /// <summary>
+    /// Recognizes the common parser-in-the-large case of comma-separated literal expressions
+    /// without asking ANTLR to retain about eighteen wrapper contexts for every literal. Semantic
+    /// literal construction is deliberately deferred until the caller has checked lexer errors,
+    /// preserving the normal parser's diagnostic precedence.
+    /// </summary>
+    internal bool TryReadLiteralSequence(CommonTokenStream tokens, out List<IToken> sequenceTokens)
+    {
+        sequenceTokens = [];
+        var expectLiteral = true;
+        var tokenCount = 0;
+        while (true)
+        {
+            var token = tokens.LT(1);
+            if (token.Type == TokenConstants.EOF)
+                break;
+            tokens.Consume();
+            if (token.Channel != TokenConstants.DefaultChannel)
+                continue;
+            if ((tokenCount++ & 127) == 0)
+                Execution.CompileCancellation.ThrowIfRequested();
+            if (expectLiteral)
+            {
+                if (!IsLiteral(token.Type))
+                    return false;
+            }
+            else if (token.Type != XQueryLexer.COMMA)
+            {
+                return false;
+            }
+            sequenceTokens.Add(token);
+            expectLiteral = !expectLiteral;
+        }
+
+        return sequenceTokens.Count > 0 && !expectLiteral;
+    }
+
+    /// <summary>Builds the AST after a complete literal-only candidate passed lexical validation.</summary>
+    internal XQueryExpression VisitLiteralSequence(IReadOnlyList<IToken> sequenceTokens)
+    {
+        var items = new List<XQueryExpression>((sequenceTokens.Count + 1) / 2);
+        for (var i = 0; i < sequenceTokens.Count; i += 2)
+        {
+            if ((i & 127) == 0)
+                Execution.CompileCancellation.ThrowIfRequested();
+            if (!TryBuildLiteral(sequenceTokens[i], out var literal))
+                throw new InvalidOperationException($"Token {sequenceTokens[i].Type} is not a literal.");
+            items.Add(literal);
+        }
+
+        if (items.Count == 1)
+            return items[0];
+        var first = sequenceTokens[0];
+        var last = sequenceTokens[^1];
+        return new SequenceExpression
+        {
+            Items = items,
+            Location = new SourceLocation(first.Line, first.Column, first.StartIndex, last.StopIndex)
+        };
+    }
+
+    private static bool IsLiteral(int tokenType)
+        => tokenType is XQueryLexer.IntegerLiteral
+            or XQueryLexer.DecimalLiteral
+            or XQueryLexer.DoubleLiteral
+            or XQueryLexer.StringLiteral;
+
+    private bool TryBuildLiteral(IToken token, out XQueryExpression expression)
+    {
+        expression = null!;
+        var text = token.Text;
+        var location = GetLocation(token);
+        switch (token.Type)
+        {
+            case XQueryLexer.IntegerLiteral:
+                text = StripDigitSeparators(text);
+                object integer;
+                if (long.TryParse(text, System.Globalization.CultureInfo.InvariantCulture, out var value))
+                    integer = value;
+                else
+                    integer = System.Numerics.BigInteger.Parse(text, System.Globalization.CultureInfo.InvariantCulture);
+                expression = new IntegerLiteral { Value = integer, Location = location };
+                return true;
+            case XQueryLexer.DecimalLiteral:
+                text = StripDigitSeparators(text);
+                if (!decimal.TryParse(text, System.Globalization.NumberStyles.Number,
+                        System.Globalization.CultureInfo.InvariantCulture, out var decimalValue))
+                    throw new XQueryParseException(
+                        $"FOAR0002: The decimal literal {text} is outside the range this processor supports for xs:decimal");
+                expression = new DecimalLiteral { Value = decimalValue, Location = location };
+                return true;
+            case XQueryLexer.DoubleLiteral:
+                expression = new DoubleLiteral
+                {
+                    Value = double.Parse(StripDigitSeparators(text), System.Globalization.CultureInfo.InvariantCulture),
+                    Location = location
+                };
+                return true;
+            case XQueryLexer.StringLiteral:
+                expression = new StringLiteral { Value = UnquoteStringLiteral(text), Location = location };
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    /// <summary>
     /// XQuery 3.1 §3.3.5 leading-lone-slash constraint: when "/" appears as a complete path
     /// expression (not followed by a RelativePathExpr in the grammar), the token immediately
     /// following must NOT be one that could begin a RelativePathExpr. If it could, the
