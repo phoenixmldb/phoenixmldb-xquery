@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Collections.Immutable;
 using System.Globalization;
 using System.Text;
@@ -14,8 +15,6 @@ namespace PhoenixmlDb.XQuery.Functions;
 /// </summary>
 public sealed class XmlToJson2Function : XQueryFunction
 {
-    private static readonly JsonSerializerOptions IndentedJsonOptions = new() { WriteIndented = true };
-
     public override QName Name => new(FunctionNamespaces.Fn, "xml-to-json");
     public override XdmSequenceType ReturnType => XdmSequenceType.OptionalString;
     public override IReadOnlyList<FunctionParameterDef> Parameters =>
@@ -74,7 +73,12 @@ public sealed class XmlToJson2Function : XQueryFunction
             try
             {
                 using var doc = JsonDocument.Parse(result);
-                result = JsonSerializer.Serialize(doc.RootElement, IndentedJsonOptions);
+                var buffer = new ArrayBufferWriter<byte>();
+                using (var writer = new Utf8JsonWriter(
+                           buffer,
+                           new JsonWriterOptions { Indented = true }))
+                    doc.RootElement.WriteTo(writer);
+                result = Encoding.UTF8.GetString(buffer.WrittenSpan);
             }
             catch { /* If re-parsing fails, return the unindented version */ }
         }

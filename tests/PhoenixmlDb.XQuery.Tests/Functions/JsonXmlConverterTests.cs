@@ -124,4 +124,27 @@ public sealed class JsonXmlConverterTests
         var facade = new XQueryFacade();
         (await facade.EvaluateAsync("xml-to-json(.)", xml)).Should().Be(json);
     }
+
+    [Fact]
+    public async Task Indents_json_without_runtime_serialization_metadata()
+    {
+        var xml = JsonXmlConverter.ToXmlText("""{"k":[1,{"x":true}]}""");
+        var facade = new XQueryFacade();
+
+        var result = await facade.EvaluateAsync(
+            "xml-to-json(., map{'indent': true()})",
+            xml);
+
+        result.Should().Be(
+            """
+            {
+              "k": [
+                1,
+                {
+                  "x": true
+                }
+              ]
+            }
+            """);
+    }
 }
