@@ -411,7 +411,7 @@ jobs:
         working-directory: ../phoenixmldb-xslt
         run: dotnet build tests/PhoenixmlDb.Conformance.Tests -c Release -p:EnableAppHostPackDownload=true
 
-  publish:
+  sign:
     # `build` runs the test suites as one of its steps, so this DOES gate a release on tests —
     # a red suite fails build, and publish never runs. Checked 2026-09-10 rather than assumed:
     # phoenixmldb-xslt keeps tests in a separate job and had to be gated explicitly, and the
@@ -419,7 +419,7 @@ jobs:
     # breaking the workflow file. Two repos, two shapes.
     needs: [build, test-windows, build-sdk10]
     if: startsWith(github.ref, 'refs/tags/')
-    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-latest' || fromJSON(vars.LINUX_RUNS_ON || '"ubuntu-latest"') }}
+    runs-on: windows-latest
     permissions:
       contents: read
       id-token: write
@@ -437,6 +437,64 @@ jobs:
             8.0.x
             10.0.x
             11.0.x
+
+      - name: Install Sign CLI
+        run: dotnet tool install --tool-path ./.sign sign --version 0.9.1-beta.26622.4
+
+      - name: Login to Azure
+        uses: azure/login@v3
+        with:
+          allow-no-subscriptions: true
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+
+      - name: Sign NuGet packages and contents
+        shell: pwsh
+        run: |
+          $base = (Resolve-Path ./artifacts).Path
+          ./.sign/sign code artifact-signing "**/*.nupkg" `
+            --base-directory "$base" `
+            --artifact-signing-endpoint "${{ vars.AZURE_ARTIFACT_SIGNING_ENDPOINT }}" `
+            --artifact-signing-account "${{ vars.AZURE_ARTIFACT_SIGNING_ACCOUNT }}" `
+            --artifact-signing-certificate-profile "${{ vars.AZURE_ARTIFACT_SIGNING_CERTIFICATE_PROFILE }}" `
+            --azure-credential-type azure-cli `
+            --timestamp-url http://timestamp.acs.microsoft.com `
+            --timestamp-digest SHA256 `
+            --file-digest SHA256 `
+            --description "PhoenixmlDb NuGet package" `
+            --description-url "https://github.com/phoenixmldb/phoenixmldb-xquery"
+
+      - name: Verify package signatures
+        shell: pwsh
+        run: |
+          Get-ChildItem ./artifacts -Recurse -Filter *.nupkg | ForEach-Object {
+            dotnet nuget verify $_.FullName --all
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+
+      - name: Upload signed artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: signed-nuget-packages
+          path: ./artifacts/*.nupkg
+
+  publish:
+    needs: sign
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ${{ github.event_name == 'pull_request' && 'ubuntu-latest' || fromJSON(vars.LINUX_RUNS_ON || '"ubuntu-latest"') }}
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Download artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: signed-nuget-packages
+          path: ./artifacts
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '11.0.x'
 
       - name: Login to NuGet via trusted publisher
         id: nuget-login
